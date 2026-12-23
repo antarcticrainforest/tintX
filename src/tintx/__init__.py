@@ -16,4 +16,6 @@ from .reader import RunDirectory
 
 __all__ = ["RunDirectory", "config"]
 
-__version__ = "2025.05.1"
+from importlib.metadata import version as _version
+
+__version__ = _version("tintx")

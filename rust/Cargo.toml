@@ -1,0 +1,54 @@
+[package]
+name = "tintx-core"
+version = "2026.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Core of the tintX cell tracking: labelling, object statistics, matching and track bookkeeping."
+license = "BSD-3-Clause"
+repository = "https://github.com/antarcticrainforest/tintX"
+readme = "README.md"
+keywords = ["tracking", "precipitation", "healpix", "radar", "meteorology"]
+categories = ["science", "algorithms"]
+
+[lib]
+name = "tintx_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+# Python bindings (enabled by maturin, see pyproject.toml).
+python = ["dep:pyo3", "dep:numpy"]
+
+[dependencies]
+cdshealpix = "0.10"
+numpy = { version = "0.30", optional = true }
+pyo3 = { version = "0.30", optional = true, features = ["extension-module"] }
+rayon = "1.12"
+rustfft = "6.4"
+thiserror = "2.0"
+
+[dev-dependencies]
+approx = "0.7"
+proptest = "1.12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+debug = false
+strip = "debuginfo"
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+module_name_repetitions = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+too_many_lines = "allow"

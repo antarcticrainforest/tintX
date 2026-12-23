@@ -1,29 +1,30 @@
 [build-system]
-requires = ["flit_core >=3.2"]
-build-backend = "flit_core.buildapi"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
 [project]
-name="tintx"
+name = "tintx"
 description = "Tracking facility to track rainfall and other non-continous data."
 authors = [{name = "Martin Bergemann", email = "martin.bergemann@posteo.org"}]
 readme = "README.md"
-license = {file = "LICENSE"}
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 dynamic = ["version"]
-requires-python = ">=3.8"
+requires-python = ">=3.11"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: BSD License",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: Physics",
     "Topic :: Scientific/Engineering :: Atmospheric Science",
 ]
@@ -35,50 +36,30 @@ dependencies = [
     "geopandas",
     "matplotlib",
     "netCDF4",
-    "numpy<2.0",
+    "numpy>=1.26",
     "pandas",
-    "rasterio",
     "scipy",
-    "shapely",
+    "shapely>=2",
     "tables",
     "tqdm",
-    "typing_extensions",
     "xarray",
 ]
 
 [project.optional-dependencies]
-dev = ["flit", "tox"]
+dev = ["maturin>=1.9", "pre-commit", "tox"]
 tests = [
-    "bash_kernel",
-    "black",
-    "flake8",
-    'ipython<8.13.0;python_version<="3.8"',  # # https://github.com/ipython/ipython/issues/14053
-    'ipython;python_version>"3.8"',
-    "isort",
     "mypy",
-    "nbval",
     "pytest",
-    "pytest-env",
+    "pytest-benchmark",
     "pytest-cov",
+    "pytest-env",
     "pytest-xdist",
-    "testpath",
+    "rasterio",
+    "ruff",
 ]
 docs = [
-    "bash_kernel",
-    "black",
-    'ipython<8.13.0;python_version<="3.8"',  # # https://github.com/ipython/ipython/issues/14053
-    'ipython;python_version>"3.8"',
-    "ipywidgets",
-    "furo",
-    "h5netcdf",
-    "mypy",
-    "nbsphinx",
-    "pytest",
-    "pandoc",
-    "recommonmark",
-    "sphinx",
-    "sphinxcontrib_github_alt",
-    "sphinx-execute-code-python3",
+    "mkdocstrings-python",
+    "zensical",
 ]
 
 [project.urls]
@@ -86,20 +67,40 @@ Source = "https://github.com/antarcticrainforest/tintX"
 Issues = "https://github.com/antarcticrainforest/tintX/issues"
 Documentation = "https://tintx.readthedocs.io/en/latest"
 
-[profile.scripts]
+[project.scripts]
 tintx = "tintx.cli:tintx"
 
-[package-data]
-tintx = ["py.typed"]
 
+[tool.maturin]
+manifest-path = "rust/Cargo.toml"
+python-source = "src"
+module-name = "tintx._core"
+features = ["python"]
+include = [{ path = "src/tintx/py.typed", format = ["sdist", "wheel"] }]
 
-[tool.isort]
-profile = "black"
-line_length = 82
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+src = ["src", "tests"]
 
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "D", "NPY", "RUF"]
+ignore = ["D105", "D107", "D203", "D213"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["D"]
+
+[tool.pytest.ini_options]
+env = [
+    "MPLBACKEND=agg",
+    "DATA_FILES={PWD}/docs/source/_static/data",
+]
+filterwarnings = ["ignore::UserWarning"]
+addopts = "--doctest-modules"
+testpaths = ["tests", "src/tintx"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.11"
 files = "src/tintx"
 strict = false
 warn_unused_ignores = true
@@ -114,54 +115,3 @@ check_untyped_defs = true
 disallow_untyped_decorators = true
 warn_redundant_casts = true
 ignore_missing_imports = true
-
-[tool.pytest.ini_options]
-env = [
-    "EVALUATION_SYSTEM_PLUGINS={PWD}/src/evaluation_system/tests/mocks,dummy",
-    "MPLBACKEND=agg",
-    "DATA_FILES={PWD}/docs/source/_static/data"
-]
-filterwarnings = ["ignore::UserWarning"]
-
-[tool.flake8]
-max-complexity = 15
-max-line-length = 127
-show-source = true
-statistics = true
-ignore = "E203"
-select = "E9, F63, F7, F82"
-
-[tool.flake8.per-file-ignores]
-"tests/*.py" = "E501, F401"
-
-
-[tool.tox]
-legacy_tox_ini = """
-[tox]
-min_version = 4.0
-env_list = docs, lint, tests
-[testenv]
-passenv = *
-parallel_show_output = true
-[testenv:tests]
-package = editable
-description = "Run unit tests."
-deps =
-    -e .[tests]
-commands =
-    python3 -m pytest -vv --cov=./src/tintx --cov-report=html:coverage_report --junitxml report.xml --cov-report xml tests
-    python3 -m coverage report
-[testenv:docs]
-description = "Create the documentation."
-deps = -e .[docs]
-allowlist_externals = make
-commands = make -C docs clean
-           make -C docs html
-[testenv:lint]
-description = "Check code quality."
-deps = -e .[tests]
-commands =
-    python -m isort --check --profile black -t py312 -l 79 src/tintx
-    flake8 --count --select=E9,F63,F7,F82 --show-source --statistics --ignore E203 --count --exit-zero --max-complexity=15 --max-line-length=127
-    mypy
-"""

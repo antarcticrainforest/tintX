@@ -12,3 +12,7 @@ coverage.xml
 dist
 !docs/build/.empty
 docs/build/*
+
+# Rust
+rust/target/
+*.so
