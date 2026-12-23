@@ -24,6 +24,7 @@ cdshealpix = "0.10"
 numpy = { version = "0.30", optional = true }
 pyo3 = { version = "0.30", optional = true, features = ["extension-module"] }
 rayon = "1.12"
+realfft = "3.5"
 rustfft = "6.4"
 thiserror = "2.0"
 

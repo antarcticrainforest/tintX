@@ -224,6 +224,84 @@ pub fn gaussian_filter_2d(field: &[f64], rows: usize, cols: usize, sigma: f64) -
     out
 }
 
+/// The Gaussian filter of [`gaussian_filter_2d`] evaluated only on a window.
+///
+/// Returns the smoothed values of rows `r0..=r1` and columns `c0..=c1`
+/// (row-major), bit for bit equal to the same cells of
+/// `gaussian_filter_2d`. `value(row, col)` gives the field; it is only
+/// called for the cells the window needs. Much cheaper than the full
+/// filter when the window is small.
+///
+/// # Examples
+///
+/// ```
+/// use tintx_core::numeric::{gaussian_filter_2d, gaussian_filter_window};
+///
+/// let (rows, cols) = (20, 30);
+/// let field: Vec<f64> = (0..rows * cols).map(|i| ((i * 7) % 11) as f64).collect();
+/// let full = gaussian_filter_2d(&field, rows, cols, 2.0);
+/// let part = gaussian_filter_window(|r, c| field[r * cols + c], rows, cols, 2.0, 3, 5, 0, 9);
+/// for r in 3..=5 {
+///     for c in 0..=9 {
+///         assert_eq!(part[(r - 3) * 10 + c], full[r * cols + c]);
+///     }
+/// }
+/// ```
+///
+/// # Panics
+///
+/// Panics if the window is empty or outside the grid.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn gaussian_filter_window(
+    value: impl Fn(usize, usize) -> f64,
+    rows: usize,
+    cols: usize,
+    sigma: f64,
+    r0: usize,
+    r1: usize,
+    c0: usize,
+    c1: usize,
+) -> Vec<f64> {
+    assert!(r0 <= r1 && r1 < rows && c0 <= c1 && c1 < cols, "window outside the grid");
+    let kernel = gaussian_kernel(sigma);
+    let radius = kernel.len() / 2;
+    let centre = kernel[radius];
+    let point = |get: &dyn Fn(usize) -> f64, i: usize, n: usize| {
+        let mut acc = get(i) * centre;
+        for j in (1..=radius).rev() {
+            let right = get(reflect(i as isize + j as isize, n));
+            let left = get(reflect(i as isize - j as isize, n));
+            acc += (right + left) * kernel[radius - j];
+        }
+        acc
+    };
+    // columns that the second pass reads
+    let mut needed: Vec<usize> = (c0..=c1)
+        .flat_map(|c| (0..=2 * radius).map(move |j| reflect(c as isize + j as isize - radius as isize, cols)))
+        .collect();
+    needed.sort_unstable();
+    needed.dedup();
+    let mut slot = vec![usize::MAX; cols];
+    for (k, &c) in needed.iter().enumerate() {
+        slot[c] = k;
+    }
+    let width = c1 - c0 + 1;
+    let mut out = Vec::with_capacity((r1 - r0 + 1) * width);
+    let mut first = vec![0.0; needed.len()];
+    for r in r0..=r1 {
+        // pass 1 (along rows, axis 0) for the needed columns of this row
+        for (k, &c) in needed.iter().enumerate() {
+            first[k] = point(&|i| value(i, c), r, rows);
+        }
+        // pass 2 (along columns, axis 1)
+        for c in c0..=c1 {
+            out.push(point(&|j| first[slot[j]], c, cols));
+        }
+    }
+    out
+}
+
 /// Position of the first maximum with numpy's `argmax` semantics.
 ///
 /// A NaN counts as larger than every number, so the first NaN wins.

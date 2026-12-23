@@ -7,7 +7,7 @@
 
 use crate::grid::RegularGrid;
 use crate::label::{Labels, label};
-use crate::numeric::{argmax, gaussian_filter_2d};
+use crate::numeric::{argmax, gaussian_filter_2d, gaussian_filter_window};
 use crate::sample::Sample;
 
 /// Value of a cell whose levels are all missing, as numpy's masked `max`
@@ -88,31 +88,87 @@ pub fn isolated<T: Sample>(
             region_cells[r as usize - 1].push(cell);
         }
     }
-    let mut smooth: Option<Vec<f64>> = None;
+    let max_proj = |c: usize| {
+        (0..levels)
+            .map(|l| data[l * n + c])
+            .filter(|v| !v.is_missing())
+            .map(Sample::to_f64)
+            .reduce(f64::max)
+            .unwrap_or(MASKED_FILL)
+    };
+    // regions with exactly one object need the smoothed field
+    let mut candidates: Vec<(usize, u32)> = Vec::new();
     let mut members: Vec<u32> = Vec::new();
-    for cells in &region_cells {
+    for (k, cells) in region_cells.iter().enumerate() {
         members.clear();
         members.extend(cells.iter().map(|&c| objects.labels[c]).filter(|&l| l != 0));
         members.sort_unstable();
         members.dedup();
         if members.len() == 1 {
-            let field = smooth.get_or_insert_with(|| {
-                let max_proj: Vec<f64> = (0..n)
-                    .map(|c| {
-                        (0..levels)
-                            .map(|l| data[l * n + c])
-                            .filter(|v| !v.is_missing())
-                            .map(Sample::to_f64)
-                            .reduce(f64::max)
-                            .unwrap_or(MASKED_FILL)
-                    })
-                    .collect();
-                gaussian_filter_2d(&max_proj, grid.rows, grid.cols, params.iso_smooth)
-            });
-            result[members[0] as usize - 1] = single_max(grid, field, cells);
-        } else {
-            for &m in &members {
-                result[m as usize - 1] = false;
+            candidates.push((k, members[0]));
+        }
+    }
+    // smoothed values of a window around each candidate (exactly the values
+    // of the full filter); the full filter if the windows cover a lot
+    let window_of = |cells: &[usize]| {
+        let (mut r0, mut r1, mut c0, mut c1) = (usize::MAX, 0, usize::MAX, 0);
+        for &c in cells {
+            let (r, k) = (c / grid.cols, c % grid.cols);
+            r0 = r0.min(r);
+            r1 = r1.max(r);
+            c0 = c0.min(k);
+            c1 = c1.max(k);
+        }
+        (r0.saturating_sub(1), (r1 + 1).min(grid.rows - 1), c0.saturating_sub(1), (c1 + 1).min(grid.cols - 1))
+    };
+    let window_cells: usize = candidates
+        .iter()
+        .map(|&(k, _)| {
+            let (r0, r1, c0, c1) = window_of(&region_cells[k]);
+            (r1 - r0 + 1) * (c1 - c0 + 1)
+        })
+        .sum();
+    let full: Option<Vec<f64>> = (window_cells > n / 2).then(|| {
+        let proj: Vec<f64> = (0..n).map(max_proj).collect();
+        gaussian_filter_2d(&proj, grid.rows, grid.cols, params.iso_smooth)
+    });
+    // regions are visited in label order; later regions overwrite earlier
+    // ones like in the Python version
+    let mut flags: Vec<Option<bool>> = vec![None; region_cells.len()];
+    for &(k, _) in &candidates {
+        let cells = &region_cells[k];
+        flags[k] = Some(match &full {
+            Some(f) => single_max(grid, |r, c| f[r * grid.cols + c], cells),
+            None => {
+                let (r0, r1, c0, c1) = window_of(cells);
+                let w = gaussian_filter_window(
+                    |r, c| max_proj(r * grid.cols + c),
+                    grid.rows,
+                    grid.cols,
+                    params.iso_smooth,
+                    r0,
+                    r1,
+                    c0,
+                    c1,
+                );
+                let width = c1 - c0 + 1;
+                single_max(grid, |r, c| w[(r - r0) * width + (c - c0)], cells)
+            }
+        });
+    }
+    for (k, cells) in region_cells.iter().enumerate() {
+        match flags[k] {
+            Some(flag) => {
+                let object = cells.iter().map(|&c| objects.labels[c]).find(|&l| l != 0).expect("one object");
+                result[object as usize - 1] = flag;
+            }
+            None => {
+                for &c in cells {
+                    let l = objects.labels[c];
+                    if l != 0 {
+                        result[l as usize - 1] = false;
+                    }
+                }
             }
         }
     }
@@ -120,14 +176,14 @@ pub fn isolated<T: Sample>(
 }
 
 /// `true` if at most one cell of `cells` is the maximum of its 3 x 3
-/// neighbourhood in `field` (outside the grid counts as 0).
-fn single_max(grid: &RegularGrid, field: &[f64], cells: &[usize]) -> bool {
+/// neighbourhood in the smoothed field (outside the grid counts as 0).
+fn single_max(grid: &RegularGrid, field: impl Fn(usize, usize) -> f64, cells: &[usize]) -> bool {
     let (rows, cols) = (grid.rows as isize, grid.cols as isize);
     let at = |r: isize, c: isize| {
         if r < 0 || c < 0 || r >= rows || c >= cols {
             0.0
         } else {
-            field[(r * cols + c) as usize]
+            field(r as usize, c as usize)
         }
     };
     let mut maxima = 0;

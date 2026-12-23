@@ -8,11 +8,12 @@ use crate::grid::RegularGrid;
 use crate::isolation::{IsolationParams, isolated};
 use crate::label::{Labels, label};
 use crate::objects::Objects;
-use crate::phase::FftCache;
+use crate::phase::{FftCache, PeakConvention, Smoothing, Spectrum};
 use crate::polygon::{Outline, outlines};
 use crate::sample::{Sample, nan_max_mean};
 use crate::tint::{Frame, Params, ShiftRecord, Step, disparities, match_pairs};
 use crate::numeric::round_to;
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 /// Errors of the tracker.
@@ -101,6 +102,38 @@ impl TrackTable {
     }
 }
 
+/// Time spent in the stages of the tracking.
+///
+/// # Examples
+///
+/// ```
+/// use tintx_core::tracker::Timings;
+///
+/// let t = Timings::default();
+/// assert_eq!(t.total().as_secs(), 0);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Timings {
+    /// Thresholding, labelling and object statistics.
+    pub detect: Duration,
+    /// Phase correlation of the whole field.
+    pub global_shift: Duration,
+    /// Local flow, shift correction, search, disparity and assignment.
+    pub matching: Duration,
+    /// Isolation test.
+    pub isolation: Duration,
+    /// Writing the rows: maximum, mean and outlines.
+    pub write: Duration,
+}
+
+impl Timings {
+    /// Sum of all stages.
+    #[must_use]
+    pub fn total(&self) -> Duration {
+        self.detect + self.global_shift + self.matching + self.isolation + self.write
+    }
+}
+
 /// Options of the tracker that are not tuning parameters.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
@@ -182,6 +215,8 @@ pub struct Tracker<T: Sample> {
     fft: FftCache,
     /// Last frame seen, not yet written.
     pending: Option<FrameState<T>>,
+    /// Spectrum of the pending frame, if it was needed already.
+    pending_spectrum: Option<Spectrum>,
     current: Option<Current>,
     new_rain: bool,
     scan: i64,
@@ -190,6 +225,7 @@ pub struct Tracker<T: Sample> {
     next_uid: u64,
     tally: [u64; 6],
     table: TrackTable,
+    timings: Timings,
 }
 
 impl<T: Sample> Tracker<T> {
@@ -203,6 +239,7 @@ impl<T: Sample> Tracker<T> {
             options,
             fft: FftCache::default(),
             pending: None,
+            pending_spectrum: None,
             current: None,
             new_rain: true,
             scan: -1,
@@ -211,6 +248,7 @@ impl<T: Sample> Tracker<T> {
             next_uid: 0,
             tally: [0; 6],
             table: TrackTable::default(),
+            timings: Timings::default(),
         }
     }
 
@@ -241,6 +279,12 @@ impl<T: Sample> Tracker<T> {
     #[must_use]
     pub fn cells_tracked(&self) -> u64 {
         self.next_uid
+    }
+
+    /// Time spent in the stages so far.
+    #[must_use]
+    pub fn timings(&self) -> Timings {
+        self.timings
     }
 
     fn detect(&self, data: &[T]) -> Labels {
@@ -287,8 +331,10 @@ impl<T: Sample> Tracker<T> {
                 });
             }
         }
+        let started = Instant::now();
         let labels = self.detect(&data);
         let objects = Objects::new(&self.grid, &labels);
+        self.timings.detect += started.elapsed();
         let frame2 = FrameState { data, time, labels, objects };
         if let Some(frame1) = self.pending.take() {
             self.scan += 1;
@@ -297,7 +343,10 @@ impl<T: Sample> Tracker<T> {
                 self.interval_ratio = Some(interval / old);
             }
             self.interval = Some(interval);
-            self.step(&frame1, Some(&frame2));
+            // the cached spectrum belongs to frame 1; step() stores the one of
+            // frame 2 if it computes it
+            let spectrum1 = self.pending_spectrum.take();
+            self.step(&frame1, Some(&frame2), spectrum1);
         }
         self.pending = Some(frame2);
         Ok(())
@@ -309,11 +358,12 @@ impl<T: Sample> Tracker<T> {
     pub fn finish(&mut self) {
         if let Some(frame1) = self.pending.take() {
             self.scan += 1;
-            self.step(&frame1, None);
+            self.pending_spectrum = None;
+            self.step(&frame1, None, None);
         }
     }
 
-    fn step(&mut self, frame1: &FrameState<T>, frame2: Option<&FrameState<T>>) {
+    fn step(&mut self, frame1: &FrameState<T>, frame2: Option<&FrameState<T>>, spectrum1: Option<Spectrum>) {
         if frame1.labels.count == 0 {
             self.new_rain = true;
             self.current = None;
@@ -323,10 +373,21 @@ impl<T: Sample> Tracker<T> {
         let mut records: Vec<ShiftRecord> = Vec::new();
         let pairs: Vec<u32> = match frame2 {
             Some(f2) if f2.labels.count > 0 => {
+                let started = Instant::now();
+                let (rows, cols) = (self.grid.rows, self.grid.cols);
+                let s1 = match spectrum1 {
+                    Some(s) => s,
+                    None => self.fft.spectrum(&self.level0(&frame1.data), rows, cols),
+                };
+                let s2 = self.fft.spectrum(&self.level0(&f2.data), rows, cols);
                 let global = self
                     .fft
-                    .flow_vector(&self.level0(&frame1.data), &self.level0(&f2.data), self.grid.rows, self.grid.cols, true)
+                    .shift(&s1, &s2, Smoothing::Reflect, PeakConvention::Legacy)
                     .unwrap_or([0.0, 0.0]);
+                // frame 2 is the first frame of the next pair
+                self.pending_spectrum = Some(s2);
+                self.timings.global_shift += started.elapsed();
+                let started = Instant::now();
                 let ratio = self.interval_ratio;
                 let current = self.current.as_ref();
                 let heads = |i: usize| -> Option<[f64; 2]> {
@@ -354,7 +415,9 @@ impl<T: Sample> Tracker<T> {
                     self.tally[r.case as usize] += 1;
                 }
                 records = recs;
-                match_pairs(&matrix, n1, n1.max(f2.objects.len()), &self.params)
+                let pairs = match_pairs(&matrix, n1, n1.max(f2.objects.len()), &self.params);
+                self.timings.matching += started.elapsed();
+                pairs
             }
             _ => vec![0; n1],
         };
@@ -406,7 +469,10 @@ impl<T: Sample> Tracker<T> {
             iso_smooth: self.params.iso_smooth,
             min_size: self.params.min_size / ((self.grid.rows as f64 / 1000.0) * (self.grid.cols as f64 / 1000.0)),
         };
+        let started = Instant::now();
         let iso = isolated(&self.grid, &frame.data, self.levels, &frame.labels, &iso_params);
+        self.timings.isolation += started.elapsed();
+        let started = Instant::now();
         let t = &mut self.table;
         let mut values: Vec<T> = Vec::new();
         for (i, shape) in frame.objects.shapes.iter().enumerate() {
@@ -444,5 +510,6 @@ impl<T: Sample> Tracker<T> {
                 no_local_flow: false,
             }));
         }
+        self.timings.write += started.elapsed();
     }
 }

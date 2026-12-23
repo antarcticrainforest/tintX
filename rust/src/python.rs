@@ -193,6 +193,22 @@ impl RegularTracker {
         }
     }
 
+    /// Seconds spent in the stages of the tracking.
+    #[getter]
+    fn timings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let t = match &self.inner {
+            Inner::F32(t) => t.timings(),
+            Inner::F64(t) => t.timings(),
+        };
+        let d = PyDict::new(py);
+        d.set_item("detect", t.detect.as_secs_f64())?;
+        d.set_item("global_shift", t.global_shift.as_secs_f64())?;
+        d.set_item("matching", t.matching.as_secs_f64())?;
+        d.set_item("isolation", t.isolation.as_secs_f64())?;
+        d.set_item("write", t.write.as_secs_f64())?;
+        Ok(d)
+    }
+
     /// Number of tracks started so far.
     #[getter]
     fn cells_tracked(&self) -> u64 {
