@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import cast
+from typing import TypedDict, cast
 
 import click
 import xarray as xr
 from matplotlib.figure import Figure
-from typing_extensions import TypedDict
 
 from tintx import RunDirectory, __version__
 from tintx.types import TrackingParams

@@ -7,14 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Iterator
 from datetime import datetime, timedelta
-from typing import Protocol, cast
+from typing import Protocol, TypedDict, cast
 
 import cftime
 import numpy as np
 import pandas as pd
 import xarray as xr
 from dask import array as dask_array
-from typing_extensions import TypedDict
 
 from .grid_utils import get_grid_size, parse_grid_datetime
 from .types import (

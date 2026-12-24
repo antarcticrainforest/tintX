@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import NamedTuple, NotRequired, TypeAlias
+from typing import NamedTuple, NotRequired, TypeAlias, TypedDict
 
 import cftime
 import numpy as np
 import numpy.typing as npt
 import xarray as xr
 from shapely.geometry.base import BaseGeometry
-from typing_extensions import TypedDict
 
 # Aliases as strings: numpy < 2.6 cannot subscript its scalar types at run time.
 Datetime64: TypeAlias = "np.datetime64[date | int | None]"
