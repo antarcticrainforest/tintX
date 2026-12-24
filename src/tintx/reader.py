@@ -433,9 +433,14 @@ class RunDirectory(Cell_tracks):
                 pbar.update()
             table = tracker.finish()
         x, y = np.asarray(first.x.values, float), np.asarray(first.y.values, float)
-        x0, y0 = x.min(), y.min()
         dxm = np.diff(x)[0] if x.size > 1 else 1.0
         dym = np.diff(y)[0] if y.size > 1 else 1.0
+        if legacy:
+            # tintX put the corner of the first cell at its centre
+            x0, y0 = x.min(), y.min()
+        else:
+            # corner of the first cell (also for descending coordinates)
+            x0, y0 = x[0] - dxm / 2, y[0] - dym / 2
 
         def polygon(parts: list[Any]) -> Any:
             polys = [
@@ -463,6 +468,7 @@ class RunDirectory(Cell_tracks):
                 "lon": np.round(lon[r, c] if lon.ndim == 2 else lon[c], 4),
                 "lat": np.round(lat[r, c] if lat.ndim == 2 else lat[r], 4),
                 "area": table["area"].astype(float),
+                "area_km2": table["area_km2"],
                 "max": table["max"],
                 "mean": table["mean"],
                 "isolated": table["isolated"],

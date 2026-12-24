@@ -53,8 +53,11 @@ __all__ = [
     "EARTH_RADIUS",
     "HealpixTracker",
     "RegularTracker",
+    "block_steps",
     "cell_sizes",
+    "periodic_axes",
     "prefetch",
+    "time_blocks",
 ]
 
 EARTH_RADIUS = 6_371_008.8
@@ -466,6 +469,7 @@ class RegularTracker:
                     "row",
                     "col",
                     "area",
+                    "area_km2",
                     "max",
                     "mean",
                     "isolated",

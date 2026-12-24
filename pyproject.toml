@@ -48,6 +48,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["maturin>=1.9", "pre-commit", "tox"]
 tests = [
+    "healpix-geo",
     "mypy",
     "pytest",
     "pytest-benchmark",
@@ -58,6 +59,7 @@ tests = [
     "ruff",
 ]
 docs = [
+    "healpix-geo",
     "mkdocstrings-python",
     "zensical",
 ]

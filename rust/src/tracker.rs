@@ -81,6 +81,8 @@ pub struct TrackTable {
     pub col: Vec<u32>,
     /// Number of cells.
     pub area: Vec<u64>,
+    /// Area in km² (sum of the cell areas; NaN in the legacy mode).
+    pub area_km2: Vec<f64>,
     /// Maximum of the field over the object (all levels).
     pub max: Vec<f64>,
     /// Mean of the field over the object (all levels).
@@ -636,6 +638,8 @@ impl<T: Sample> Tracker<T> {
         };
         self.timings.isolation += started.elapsed();
         let started = Instant::now();
+        let (spacing, cols, legacy) = (&self.spacing, self.grid.cols, self.legacy);
+        let cell_area = |c: usize| spacing.at(c / cols).area_km2();
         let t = &mut self.table;
         let mut values: Vec<T> = Vec::new();
         for (i, shape) in frame.objects.shapes.iter().enumerate() {
@@ -661,6 +665,11 @@ impl<T: Sample> Tracker<T> {
             t.row.push(nearest(ROWS, shape.centroid[0]));
             t.col.push(nearest(COLS, shape.centroid[1]));
             t.area.push(shape.area as u64);
+            t.area_km2.push(if legacy {
+                f64::NAN
+            } else {
+                cells.iter().map(|&c| cell_area(c as usize)).sum()
+            });
             t.max.push(max);
             t.mean.push(mean);
             t.isolated.push(iso[i]);

@@ -25,11 +25,20 @@ from .types import GridType
 GEO = crs.PlateCarree()
 
 
-def central_longitude(lon: Any) -> float:
+def _is_global(lon: Any) -> bool:
+    """``True`` if the longitudes go (almost) once around the globe."""
+    lon = np.asarray(lon, dtype=float)
+    return bool(np.nanmax(lon) - np.nanmin(lon) > 355)
+
+
+def central_longitude(lon: Any, focus: Any = None) -> float:
     """Centre of a map that shows the longitudes ``lon``.
 
     0 for data within -180..180, else the middle of the longitude range, so
-    that data on 0..360 (or any other range) are shown whole.
+    that data on 0..360 (or any other range) are shown whole. For global
+    data with ``focus`` (e.g. the longitudes of the tracks to draw) the edge
+    of the map goes into the largest gap between them, so nothing in
+    ``focus`` is cut by the edge.
 
     Examples
     --------
@@ -41,9 +50,22 @@ def central_longitude(lon: Any) -> float:
     >>> central_longitude(np.array([100.0, 300.0]))
     200.0
 
+    Tracks from 350 to 10 degrees on a global grid: the map is centred at 0,
+    its edge at 180 degrees:
+
+    >>> central_longitude(np.arange(0.5, 360, 1.0), focus=[350.0, 355.0, 5.0, 10.0])
+    0.0
+
     """
     lon = np.asarray(lon, dtype=float)
     lo, hi = float(np.nanmin(lon)), float(np.nanmax(lon))
+    f = np.asarray([] if focus is None else focus, dtype=float)
+    f = np.sort(f[np.isfinite(f)] % 360)
+    if _is_global(lon) and f.size:
+        gaps = np.diff(np.r_[f, f[0] + 360])
+        i = int(np.argmax(gaps))
+        edge = f[i] + gaps[i] / 2
+        return float(np.round(((edge + 180) % 360 + 180) % 360 - 180, 6))
     if lo >= -180 and hi <= 180:
         return 0.0
     return float(np.round((lo + hi) / 2, 6))
@@ -97,16 +119,21 @@ def _get_axes(
     X: np.ndarray | xr.DataArray,
     Y: np.ndarray | xr.DataArray,
     ax: GeoAxesSubplot | None,
+    focus: Any = None,
     **kwargs: float | int | str,
 ) -> GeoAxesSubplot:
+    centre = central_longitude(X, focus)
     if ax is None:
         fig = plt.figure(figsize=(10, 8))
-        projection = crs.PlateCarree(central_longitude=central_longitude(X))
+        projection = crs.PlateCarree(central_longitude=centre)
         ax = fig.add_subplot(111, projection=projection)
     if not isinstance(ax, GeoAxesSubplot):
         raise TypeError("Ax should be a cartopy GeoAxesSubplot object")
     lon, lat = np.asarray(X, dtype=float), np.asarray(Y, dtype=float)
     extent = [np.nanmin(lon), np.nanmax(lon), np.nanmin(lat), np.nanmax(lat)]
+    if _is_global(lon):
+        # the whole globe, from edge to edge of the map
+        extent[:2] = [centre - 179.999, centre + 179.999]
     ax.set_extent([float(e) for e in extent], crs=GEO)
     kwargs.setdefault("resolution", "10m")
     ax.coastlines(**kwargs)
@@ -260,7 +287,7 @@ def plot_traj(
     resolution = plot_style.pop("resolution", "10m")
     _plot_style.update(**_normalize_kwargs(plot_style, "line2d"))
     size = _plot_style.pop("markersize", 50)
-    ax = _get_axes(X, Y, ax, resolution=resolution, **_plot_style)
+    ax = _get_axes(X, Y, ax, focus=traj["lon"], resolution=resolution, **_plot_style)
     proj = ax.projection
     if len(traj) == 0:
         raise ValueError("DataFrame of trajectories is empty.")

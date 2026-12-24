@@ -88,6 +88,7 @@ fn table_dict<'py>(py: Python<'py>, t: TrackTable) -> PyResult<Bound<'py, PyDict
     d.set_item("row", PyArray1::from_vec(py, t.row))?;
     d.set_item("col", PyArray1::from_vec(py, t.col))?;
     d.set_item("area", PyArray1::from_vec(py, t.area))?;
+    d.set_item("area_km2", PyArray1::from_vec(py, t.area_km2))?;
     d.set_item("max", PyArray1::from_vec(py, t.max))?;
     d.set_item("mean", PyArray1::from_vec(py, t.mean))?;
     d.set_item("isolated", PyArray1::from_vec(py, t.isolated))?;

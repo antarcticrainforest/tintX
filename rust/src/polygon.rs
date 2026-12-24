@@ -70,6 +70,9 @@ const STEP: [[i64; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 /// Panics if a cell index is outside the grid.
 #[must_use]
 pub fn outlines(cells: &[u32], grid: &RegularGrid, inside: impl Fn(usize) -> bool) -> Vec<Outline> {
+    if grid.is_periodic() {
+        return outlines_unwrapped(cells, grid);
+    }
     let (rows, cols) = (grid.rows, grid.cols);
     let width = cols as u64 + 1;
     let key = |x: i64, y: i64| y as u64 * width + x as u64;
@@ -167,6 +170,47 @@ pub fn outlines(cells: &[u32], grid: &RegularGrid, inside: impl Fn(usize) -> boo
     result
 }
 
+/// Outlines on a grid with periodic axes: the object is unwrapped across
+/// the edges first (see [`RegularGrid::unwrap_thresholds`]), so an object
+/// on the edge is one polygon whose corners go beyond the last column or
+/// row (up to twice the axis length).
+fn outlines_unwrapped(cells: &[u32], grid: &RegularGrid) -> Vec<Outline> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let t = grid.unwrap_thresholds(cells);
+    let pos: Vec<(usize, usize)> = cells
+        .iter()
+        .map(|&c| grid.unwrapped(c as usize, t))
+        .collect();
+    let r0 = pos.iter().map(|p| p.0).min().expect("not empty");
+    let r1 = pos.iter().map(|p| p.0).max().expect("not empty");
+    let c0 = pos.iter().map(|p| p.1).min().expect("not empty");
+    let c1 = pos.iter().map(|p| p.1).max().expect("not empty");
+    let local = RegularGrid::new(r1 - r0 + 1, c1 - c0 + 1);
+    let mut mask = vec![false; local.rows * local.cols];
+    let mut local_cells: Vec<u32> = pos
+        .iter()
+        .map(|&(r, c)| local.cell(r - r0, c - c0) as u32)
+        .collect();
+    local_cells.sort_unstable();
+    for &c in &local_cells {
+        mask[c as usize] = true;
+    }
+    let shift = |p: [u32; 2]| [p[0] + c0 as u32, p[1] + r0 as u32];
+    outlines(&local_cells, &local, |c| mask[c])
+        .into_iter()
+        .map(|o| Outline {
+            exterior: o.exterior.into_iter().map(shift).collect(),
+            holes: o
+                .holes
+                .into_iter()
+                .map(|h| h.into_iter().map(shift).collect())
+                .collect(),
+        })
+        .collect()
+}
+
 /// Even-odd test: is the midpoint of the segment `a`-`b` inside `ring`?
 fn contains(ring: &[[u32; 2]], a: [u32; 2], b: [u32; 2]) -> bool {
     let px = f64::from(a[0] + b[0]) / 2.0 + 0.25;
@@ -185,6 +229,24 @@ fn contains(ring: &[[u32; 2]], a: [u32; 2], b: [u32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_on_a_periodic_edge_is_one_polygon() {
+        // columns 3 and 0 of a 2 x 4 grid, periodic in x: one 1 x 2 block
+        // from x = 3 to x = 5 (beyond the last column)
+        let grid = RegularGrid::new(2, 4).with_periodic(false, true);
+        let shapes = outlines(&[0, 3], &grid, |c| c == 0 || c == 3);
+        assert_eq!(shapes.len(), 1);
+        assert_eq!(
+            shapes[0].exterior,
+            vec![[3, 0], [5, 0], [5, 1], [3, 1], [3, 0]]
+        );
+        // without periodicity: two cells, two polygons
+        assert_eq!(
+            outlines(&[0, 3], &RegularGrid::new(2, 4), |c| c == 0 || c == 3).len(),
+            2
+        );
+    }
 
     #[test]
     fn single_cell() {

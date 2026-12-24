@@ -104,13 +104,15 @@ def test_plot_longitudes_0_to_360() -> None:
     run.get_tracks(field_thresh=1, min_size=1000, search_margin=600_000)
     ax = run.plot_trajectories(mintrace=1)
     assert central_longitude(lon) == 180
+    # global data: the whole globe, centred on the tracks (200-209 degrees east)
     x0, x1, _, _ = ax.get_extent()
-    assert x1 - x0 == pytest.approx(359, abs=0.5)
-    # the track at 200-209 degrees east is drawn where it is
+    assert x1 - x0 == pytest.approx(360, abs=0.5)
+    centre = ax.projection.proj4_params["pm"] % 360
+    assert 200 < centre < 210
     line = ax.lines[0]
     to_map = line.get_transform() - ax.transData
-    x = to_map.transform_path(line.get_path()).vertices[:, 0]
-    assert 15 < x.min() < x.max() < 35  # 200 - 180 ... 209 - 180
+    x = (to_map.transform_path(line.get_path()).vertices[:, 0] + centre) % 360
+    assert 199 < x.min() < x.max() < 211
     anim = run.animate()
     with TemporaryDirectory() as td:
         anim.save(Path(td) / "a.gif", writer="pillow")
