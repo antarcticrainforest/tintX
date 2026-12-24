@@ -41,12 +41,24 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Union
+from datetime import date
+from typing import Literal, TypeVar, cast
 
+import cftime
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
+import xarray as xr
 
 from . import _core
+from .types import (
+    FloatArray,
+    HealpixParams,
+    HealpixTable,
+    RegularParams,
+    RegularTable,
+    TimeLike,
+)
 from .units import resolve
 
 __all__ = [
@@ -63,23 +75,27 @@ __all__ = [
 EARTH_RADIUS = 6_371_008.8
 """Mean radius of the Earth in metres (IUGG)."""
 
-ArrayLike = Union[np.ndarray, "Any"]
+ArrayLike = npt.ArrayLike
+"""Frames and coordinates: numpy (also masked) arrays or anything numpy reads."""
+
+_T = TypeVar("_T")
 
 
 def _haversine(
-    lon1: np.ndarray, lat1: np.ndarray, lon2: np.ndarray, lat2: np.ndarray
-) -> np.ndarray:
+    lon1: FloatArray, lat1: FloatArray, lon2: FloatArray, lat2: FloatArray
+) -> FloatArray:
     lon1, lat1, lon2, lat2 = map(np.radians, (lon1, lat1, lon2, lat2))
     a = (
         np.sin((lat2 - lat1) / 2) ** 2
         + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
     )
-    return 2 * EARTH_RADIUS * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
+    dist: FloatArray = 2 * EARTH_RADIUS * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
+    return dist
 
 
 def cell_sizes(
-    x: np.ndarray, y: np.ndarray, *, geographic: bool = True
-) -> tuple[np.ndarray, np.ndarray]:
+    x: ArrayLike, y: ArrayLike, *, geographic: bool = True
+) -> tuple[FloatArray, FloatArray]:
     """Cell size of every row in metres: ``(dy, dx)``.
 
     Parameters
@@ -139,9 +155,15 @@ def cell_sizes(
     return dy, np.maximum(dx, 1e-3)
 
 
-def _add_links(df: pd.DataFrame, table: dict[str, Any]) -> None:
+_LINKS: tuple[Literal["split_from"], Literal["merged_into"]] = (
+    "split_from",
+    "merged_into",
+)
+
+
+def _add_links(df: pd.DataFrame, table: RegularTable | HealpixTable) -> None:
     """Add the merge/split columns as nullable integers (missing: no link)."""
-    for key in ("split_from", "merged_into"):
+    for key in _LINKS:
         if key in table:
             ids = np.asarray(table[key], dtype="int64")
             df[key] = pd.arrays.IntegerArray(ids, ids < 0)
@@ -156,20 +178,32 @@ def _overlap(merge_split: bool | float) -> float | None:
     return float(merge_split)
 
 
-def _seconds(time: Any) -> float:
+def _seconds(time: TimeLike) -> float:
     """Seconds since 1970 of a numpy, pandas or cftime time."""
-    if isinstance(time, np.ndarray):
-        time = time.item() if time.ndim == 0 else time
-    if hasattr(time, "calendar"):
-        import cftime
-
+    value: object = time
+    if isinstance(value, np.ndarray) and value.ndim == 0:
+        value = value.item()
+    if isinstance(value, cftime.datetime):
         return float(
-            cftime.date2num(time, "seconds since 1970-01-01", calendar=time.calendar)
+            cftime.date2num(value, "seconds since 1970-01-01", calendar=value.calendar)
         )
-    return float(pd.Timestamp(time).value) / 1e9
+    if value is None:
+        return float(pd.Timestamp(value).value) / 1e9  # NaT
+    if isinstance(value, np.floating):
+        value = float(value)
+    if isinstance(value, (int, float, str, date, np.integer, np.datetime64)):
+        return float(pd.Timestamp(value).value) / 1e9
+    # as pandas.Timestamp
+    raise TypeError(
+        f"Cannot convert input {value!r} of type {type(value)} to Timestamp"
+    )
 
 
-def prefetch(frames: Iterable[Any], depth: int = 1) -> Iterator[Any]:
+class _End:
+    """Marks the end of the frames in :func:`prefetch`."""
+
+
+def prefetch(frames: Iterable[_T], depth: int = 1) -> Iterator[_T]:
     """Iterate over ``frames`` while the next ones are loaded in a thread.
 
     The trackers release the GIL while they work, so reading (e.g. from
@@ -182,12 +216,12 @@ def prefetch(frames: Iterable[Any], depth: int = 1) -> Iterator[Any]:
 
     """
     iterator = iter(frames)
-    sentinel = object()
+    sentinel = _End()
     with ThreadPoolExecutor(max_workers=1) as pool:
         pending = [pool.submit(next, iterator, sentinel) for _ in range(depth)]
         while pending:
             item = pending.pop(0).result()
-            if item is sentinel:
+            if isinstance(item, _End):
                 break
             pending.append(pool.submit(next, iterator, sentinel))
             yield item
@@ -240,7 +274,9 @@ def _periodic(periodic: bool | str | None) -> str:
 BLOCK_BYTES = 256 * 2**20
 
 
-def block_steps(da: Any, time: Hashable = "time", max_bytes: int = BLOCK_BYTES) -> int:
+def block_steps(
+    da: xr.DataArray, time: Hashable = "time", max_bytes: int = BLOCK_BYTES
+) -> int:
     """Return the number of time steps to read at once from ``da``.
 
     Reading one step at a time from a store whose chunks hold several steps
@@ -271,8 +307,8 @@ def block_steps(da: Any, time: Hashable = "time", max_bytes: int = BLOCK_BYTES) 
 
 
 def time_blocks(
-    da: Any, time: str = "time", steps: int | None = None
-) -> Iterator[np.ndarray]:
+    da: xr.DataArray, time: str = "time", steps: int | None = None
+) -> Iterator[npt.NDArray[np.generic[object]]]:
     """Yield the values of ``da`` in blocks of ``steps`` time steps.
 
     ``steps`` defaults to :func:`block_steps`. The time dimension must come
@@ -366,8 +402,8 @@ class RegularTracker:
         rows: int,
         cols: int,
         *,
-        dy: float | np.ndarray | None = None,
-        dx: float | np.ndarray | None = None,
+        dy: float | FloatArray | None = None,
+        dx: float | FloatArray | None = None,
         legacy: bool = False,
         levels: int = 1,
         dtype: str = "float32",
@@ -381,39 +417,41 @@ class RegularTracker:
         params = {k.lower(): v for k, v in params.items()}
         self.levels = int(levels)
         self.dtype = np.dtype(dtype)
-        spacing: dict[str, Any] = {}
+        dy_rows: FloatArray | None = None
+        dx_rows: FloatArray | None = None
         if not legacy:
             if dy is None or dx is None:
                 raise ValueError(
                     "dy and dx (cell sizes in metres) are needed, "
                     "or legacy=True for the old tintX results"
                 )
-            spacing = {
-                "dy": np.broadcast_to(np.asarray(dy, float), (rows,)).copy(),
-                "dx": np.broadcast_to(np.asarray(dx, float), (rows,)).copy(),
-            }
-            cell = float(np.sqrt(np.mean(spacing["dy"]) * np.mean(spacing["dx"])))
-            params = resolve(params, cell)
-            given = set(params)
+            dy_rows = np.broadcast_to(np.asarray(dy, float), (rows,)).copy()
+            dx_rows = np.broadcast_to(np.asarray(dx, float), (rows,)).copy()
+            cell = float(np.sqrt(np.mean(dy_rows) * np.mean(dx_rows)))
+            native = resolve(params, cell)
+            given = set(native)
             if "search_margin" not in given:
-                params["search_margin"] = max(4000.0, 4 * cell)
+                native["search_margin"] = max(4000.0, 4 * cell)
             if "flow_margin" not in given:
-                params["flow_margin"] = max(10_000.0, 10 * cell)
+                native["flow_margin"] = max(10_000.0, 10 * cell)
         else:
-            params = resolve(params, None)
+            native = resolve(params, None)
+        # unknown names are refused by the core
+        tuning = cast(RegularParams, {k: float(v) for k, v in native.items()})
         self._tracker = _core.RegularTracker(
             int(rows),
             int(cols),
+            dy=dy_rows,
+            dx=dx_rows,
             legacy=legacy,
             levels=self.levels,
             dtype=self.dtype.name,
             outlines=outlines,
             merge_split=_overlap(merge_split),
             periodic=self.periodic,
-            **spacing,
-            **{k: float(v) for k, v in params.items()},
+            **tuning,
         )
-        self._times: dict[float, Any] = {}
+        self._times: dict[float, TimeLike] = {}
         self._parts: list[pd.DataFrame] = []
         self.params: dict[str, float] = dict(self._tracker.params)
 
@@ -432,7 +470,7 @@ class RegularTracker:
         """Seconds spent in the stages of the tracking."""
         return dict(self._tracker.timings)
 
-    def push(self, frame: ArrayLike, time: Any) -> None:
+    def push(self, frame: ArrayLike, time: TimeLike) -> None:
         """Add the next frame.
 
         Parameters
@@ -455,30 +493,29 @@ class RegularTracker:
         if len(table["uid"]):
             self._parts.append(self._frame(table))
 
-    def _frame(self, t: dict[str, Any]) -> pd.DataFrame:
+    def _frame(self, t: RegularTable) -> pd.DataFrame:
         df = pd.DataFrame(
             {
-                k: t[k]
-                for k in (
-                    "scan",
-                    "uid",
-                    "time",
-                    "obs_num",
-                    "grid_x",
-                    "grid_y",
-                    "row",
-                    "col",
-                    "area",
-                    "area_km2",
-                    "max",
-                    "mean",
-                    "isolated",
-                )
+                "scan": t["scan"],
+                "uid": t["uid"],
+                "time": t["time"],
+                "obs_num": t["obs_num"],
+                "grid_x": t["grid_x"],
+                "grid_y": t["grid_y"],
+                "row": t["row"],
+                "col": t["col"],
+                "area": t["area"],
+                "area_km2": t["area_km2"],
+                "max": t["max"],
+                "mean": t["mean"],
+                "isolated": t["isolated"],
             }
         )
-        df["time"] = [self._times.get(s, s) for s in t["time"]]
+        df["time"] = pd.Series(
+            [self._times.get(s, s) for s in t["time"]], index=df.index
+        )
         if "outlines" in t and len(t["outlines"]) and t["outlines"][0] is not None:
-            df["outlines"] = t["outlines"]
+            df["outlines"] = pd.Series(t["outlines"], index=df.index)
         _add_links(df, t)
         return df
 
@@ -551,7 +588,7 @@ class HealpixTracker:
         self,
         depth: int,
         *,
-        cells: np.ndarray | None = None,
+        cells: npt.NDArray[np.uint64] | None = None,
         levels: int = 1,
         dtype: str = "float32",
         keep_cells: bool = False,
@@ -560,9 +597,11 @@ class HealpixTracker:
     ) -> None:
         self.depth = int(depth)
         cell = float(np.sqrt(4 * np.pi * EARTH_RADIUS**2 / (12 * 4**self.depth)))
-        params = resolve({k.lower(): v for k, v in params.items()}, cell)
+        native = resolve({k.lower(): v for k, v in params.items()}, cell)
         self.levels = int(levels)
         self.dtype = np.dtype(dtype)
+        # unknown names are refused by the core
+        tuning = cast(HealpixParams, {k: float(v) for k, v in native.items()})
         self._tracker = _core.HealpixTracker(
             self.depth,
             cells=None if cells is None else np.asarray(cells, dtype="uint64"),
@@ -570,9 +609,9 @@ class HealpixTracker:
             dtype=self.dtype.name,
             keep_cells=keep_cells,
             merge_split=_overlap(merge_split),
-            **{k: float(v) for k, v in params.items()},
+            **tuning,
         )
-        self._times: dict[float, Any] = {}
+        self._times: dict[float, TimeLike] = {}
         self._parts: list[pd.DataFrame] = []
         self.params: dict[str, float] = dict(self._tracker.params)
 
@@ -586,7 +625,7 @@ class HealpixTracker:
         """Seconds spent in the stages of the tracking."""
         return dict(self._tracker.timings)
 
-    def push(self, frame: ArrayLike, time: Any) -> None:
+    def push(self, frame: ArrayLike, time: TimeLike) -> None:
         """Add the next frame: shape ``(cells,)`` or ``(levels, cells)``."""
         data = np.ma.filled(np.ma.asarray(frame, dtype=self.dtype), np.nan)
         seconds = _seconds(time)
@@ -600,31 +639,30 @@ class HealpixTracker:
             return
         df = pd.DataFrame(
             {
-                k: t[k]
-                for k in (
-                    "scan",
-                    "uid",
-                    "time",
-                    "obs_num",
-                    "lon",
-                    "lat",
-                    "area",
-                    "area_km2",
-                    "max",
-                    "mean",
-                    "isolated",
-                )
+                "scan": t["scan"],
+                "uid": t["uid"],
+                "time": t["time"],
+                "obs_num": t["obs_num"],
+                "lon": t["lon"],
+                "lat": t["lat"],
+                "area": t["area"],
+                "area_km2": t["area_km2"],
+                "max": t["max"],
+                "mean": t["mean"],
+                "isolated": t["isolated"],
             }
         )
-        df["time"] = [self._times.get(s, s) for s in t["time"]]
+        df["time"] = pd.Series(
+            [self._times.get(s, s) for s in t["time"]], index=df.index
+        )
         df["u"] = t["velocity"][:, 0]
         df["v"] = t["velocity"][:, 1]
         df["motion"] = pd.Categorical.from_codes(
-            t["source"] + 1, ["last", "none", "own", "ambient"]
+            t["source"] + 1, pd.Index(["last", "none", "own", "ambient"])
         )
         _add_links(df, t)
         if "cells" in t:
-            df["cells"] = t["cells"]
+            df["cells"] = pd.Series(t["cells"], index=df.index)
         self._parts.append(df)
 
     def finish(self) -> pd.DataFrame:
@@ -644,7 +682,7 @@ class HealpixTracker:
         return pd.concat(self._parts, ignore_index=True)
 
 
-def _healpix_lonlat(depth: int, npix: int) -> tuple[np.ndarray, np.ndarray]:
+def _healpix_lonlat(depth: int, npix: int) -> tuple[FloatArray, FloatArray]:
     """Cell centres (degrees, longitude -180..180) of a nested HEALPix level."""
     import healpix_geo.nested as hpn
 

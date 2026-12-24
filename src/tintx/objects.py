@@ -7,42 +7,57 @@ Functions for managing and recording object properties.
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 from rasterio import features, transform
 from scipy import ndimage
 from shapely import geometry
+from shapely.geometry.base import BaseGeometry
 
 from .grid_utils import get_filtered_frame
 from .helpers import Counter, Record
-from .types import ConfigType, GridType, ObjectPropType
+from .types import (
+    BoolArray,
+    ConfigType,
+    CurrentObjectType,
+    FieldArray,
+    GridType,
+    IndexArray,
+    IntArray,
+    LabelArray,
+    ObjectPropType,
+    ObjExtentType,
+    ObjId,
+    PairArray,
+)
 
 
-def get_object_center(obj_id: int | float | str, labeled_image: np.ndarray) -> int:
+def get_object_center(
+    obj_id: ObjId, labeled_image: LabelArray
+) -> npt.NDArray[np.int32]:
     """Returns index of center pixel of the given object id from labeled
     image. The center is calculated as the median pixel of the object extent;
     it is not a true centroid.
     """
     obj_index = np.argwhere(labeled_image == obj_id)
-    center = np.median(obj_index, axis=0).astype("i")
+    center: npt.NDArray[np.int32] = np.median(obj_index, axis=0).astype("i")
     return center
 
 
-def get_obj_extent(labeled_image: np.ndarray, obj_label: float) -> dict[str, Any]:
+def get_obj_extent(labeled_image: LabelArray, obj_label: ObjId) -> ObjExtentType:
     """Takes in labeled image and finds the radius, area, and center of the
     given object.
     """
     obj_index = np.argwhere(labeled_image == obj_label)
 
-    xlength = np.max(obj_index[:, 0]) - np.min(obj_index[:, 0]) + 1
-    ylength = np.max(obj_index[:, 1]) - np.min(obj_index[:, 1]) + 1
-    obj_radius = np.max((xlength, ylength)) / 2
+    xlength = int(np.max(obj_index[:, 0])) - int(np.min(obj_index[:, 0])) + 1
+    ylength = int(np.max(obj_index[:, 1])) - int(np.min(obj_index[:, 1])) + 1
+    obj_radius = float(np.max((xlength, ylength)) / 2)
     obj_center = np.round(np.median(obj_index, axis=0), 0)
     obj_area = len(obj_index[:, 0])
 
-    obj_extent = {
+    obj_extent: ObjExtentType = {
         "obj_center": obj_center,
         "obj_radius": obj_radius,
         "obj_area": obj_area,
@@ -52,24 +67,24 @@ def get_obj_extent(labeled_image: np.ndarray, obj_label: float) -> dict[str, Any
 
 
 def init_current_objects(
-    first_frame: np.ndarray,
-    second_frame: np.ndarray,
-    pairs: np.ndarray,
+    first_frame: LabelArray,
+    second_frame: LabelArray,
+    pairs: PairArray,
     counter: Counter,
-) -> tuple[dict[str, np.ndarray], Counter]:
+) -> tuple[CurrentObjectType, Counter]:
     """Returns a dictionary for objects with unique ids and their
     corresponding ids in frame1 and frame1. This function is called when
     echoes are detected after a period of no echoes.
     """
-    nobj = np.max(first_frame)
+    nobj = int(np.max(first_frame))
 
-    id1 = np.arange(nobj) + 1
+    id1: IntArray = np.arange(nobj) + 1
     uid = counter.next_uid(count=nobj)
     id2 = pairs
     obs_num = np.zeros(nobj, dtype="i")
     origin = np.array(["-1"] * nobj)
 
-    current_objects = {
+    current_objects: CurrentObjectType = {
         "id1": id1,
         "uid": uid,
         "id2": id2,
@@ -81,17 +96,17 @@ def init_current_objects(
 
 
 def update_current_objects(
-    frame1: np.ndarray,
-    frame2: np.ndarray,
-    pairs: np.ndarray,
-    old_objects: dict[str, np.ndarray],
+    frame1: LabelArray,
+    frame2: LabelArray,
+    pairs: PairArray,
+    old_objects: CurrentObjectType,
     counter: Counter,
-) -> tuple[dict[str, np.ndarray], Counter]:
+) -> tuple[CurrentObjectType, Counter]:
     """Removes dead objects, updates living objects, and assigns new uids to
     new-born objects.
     """
-    nobj = np.max(frame1)
-    id1 = np.arange(nobj) + 1
+    nobj = int(np.max(frame1))
+    id1: IntArray = np.arange(nobj) + 1
     uid = np.array([], dtype="str")
     obs_num = np.array([], dtype="i")
     origin = np.array([], dtype="str")
@@ -108,7 +123,7 @@ def update_current_objects(
             obs_num = np.append(obs_num, 0)
 
     id2 = pairs
-    current_objects = {
+    current_objects: CurrentObjectType = {
         "id1": id1,
         "uid": uid,
         "id2": id2,
@@ -119,8 +134,8 @@ def update_current_objects(
 
 
 def attach_last_heads(
-    frame1: np.ndarray, frame2: np.ndarray, current_objects: dict[str, np.ndarray]
-) -> dict[str, np.ndarray]:
+    frame1: LabelArray, frame2: LabelArray, current_objects: CurrentObjectType
+) -> CurrentObjectType:
     """Attaches last heading information to current_objects dictionary."""
     nobj = len(current_objects["uid"])
     heads = np.ma.empty((nobj, 2))
@@ -137,11 +152,11 @@ def attach_last_heads(
 
 
 def check_isolation(
-    raw: np.ndarray,
-    filtered: np.ndarray,
-    grid_size: np.ndarray,
+    raw: FieldArray,
+    filtered: LabelArray,
+    grid_size: IntArray,
     params: ConfigType,
-) -> np.ndarray:
+) -> BoolArray:
     """Returns list of booleans indicating object isolation. Isolated objects
     are not connected to any other objects by pixels greater than ISO_THRESH,
     and have at most one peak.
@@ -164,17 +179,17 @@ def check_isolation(
 
 
 def single_max(
-    obj_ind: tuple[np.ndarray, ...], raw: np.ndarray, params: ConfigType
+    obj_ind: tuple[IndexArray, ...], raw: FieldArray, params: ConfigType
 ) -> bool:
     """Returns True if object has at most one peak."""
     max_proj = np.max(raw, axis=0)
     smooth = ndimage.gaussian_filter(max_proj, params["ISO_SMOOTH"])
     padded = np.pad(smooth, 1, mode="constant")
-    obj_ind = tuple([axis + 1 for axis in obj_ind])  # adjust for padding
+    padded_ind = tuple([axis + 1 for axis in obj_ind])  # adjust for padding
     maxima = 0
-    for pixel in range(len(obj_ind[0])):
-        ind_0 = obj_ind[0][pixel]
-        ind_1 = obj_ind[1][pixel]
+    for pixel in range(len(padded_ind[0])):
+        ind_0 = padded_ind[0][pixel]
+        ind_1 = padded_ind[1][pixel]
         neighborhood = padded[(ind_0 - 1) : (ind_0 + 2), (ind_1 - 1) : (ind_1 + 2)]
         max_ind = np.unravel_index(int(np.argmax(neighborhood)), neighborhood.shape)
         if (int(max_ind[0]), int(max_ind[1])) == (1, 1):
@@ -185,7 +200,7 @@ def single_max(
 
 
 def get_object_prop(
-    image1: np.ndarray,
+    image1: LabelArray,
     grid1: GridType,
     record: Record,
     params: ConfigType,
@@ -193,8 +208,8 @@ def get_object_prop(
     """Returns dictionary of object properties for all objects found in
     image1.
     """
-    id1: list[int] = []
-    center: list[float] = []
+    id1: list[np.int64] = []
+    center: list[npt.NDArray[np.float64]] = []
     grid_x: list[float] = []
     grid_y: list[float] = []
     area: list[float] = []
@@ -202,14 +217,15 @@ def get_object_prop(
     latitude: list[float] = []
     field_max: list[float] = []
     field_mean: list[float] = []
-    poly: list = []
-    nobj = np.max(image1)
+    poly: list[BaseGeometry] = []
+    nobj = int(np.max(image1))
 
     unit_area = 1  # (unit_dim[1]*unit_dim[2])/(1000**2)
 
     raw3D = grid1.data
-    get_items = []
-    for obj in np.arange(nobj) + 1:
+    get_items: list[np.int64] = []
+    labels: IntArray = np.arange(nobj) + 1
+    for obj in labels:
         try:
             obj_index = np.argwhere(image1 == obj)
             this_centroid = np.round(np.mean(obj_index, axis=0), 3)
@@ -249,12 +265,12 @@ def get_object_prop(
 
             # there might be another way of instantiating the Affine transform
             geotransform = (
-                grid1.x.min().values,
-                xgrid_diff,
+                float(grid1.x.min().values),
+                float(xgrid_diff),
                 0.0,
-                grid1.y.min().values,
+                float(grid1.y.min().values),
                 0.0,
-                ygrid_diff,
+                float(ygrid_diff),
             )
             fwd = transform.Affine.from_gdal(*geotransform)
 
@@ -295,7 +311,7 @@ def get_object_prop(
 def write_tracks(
     old_tracks: pd.DataFrame,
     record: Record,
-    current_objects: dict[str, np.ndarray],
+    current_objects: CurrentObjectType,
     obj_props: ObjectPropType,
 ) -> pd.DataFrame:
     """Writes all cell information to tracks dataframe."""

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 import click
 import xarray as xr
+from matplotlib.figure import Figure
+from typing_extensions import TypedDict
 
 from tintx import RunDirectory, __version__
+from tintx.types import TrackingParams
 from tintx.units import parse
 
 CONTEXT_SETTINGS = dict(
@@ -18,12 +21,17 @@ CONTEXT_SETTINGS = dict(
 PROG_NAME = "tintx"
 
 
-class Quantity(click.ParamType):
+class Quantity(click.ParamType[float | str, float | str]):
     """A number, or a number with a unit (see :mod:`tintx.units`)."""
 
     name = "quantity"
 
-    def convert(self, value: Any, param: Any, ctx: Any) -> float | str:
+    def convert(
+        self,
+        value: float | str,
+        param: click.Parameter | None,
+        ctx: click.Context | None,
+    ) -> float | str:
         """Return a float for a plain number, else the checked string."""
         try:
             number, unit = parse(value)
@@ -33,6 +41,11 @@ class Quantity(click.ParamType):
 
 
 QUANTITY = Quantity()
+
+
+class _DecodeTimes(TypedDict, total=False):
+    decode_times: xr.coders.CFDatetimeCoder
+    use_cftime: bool
 
 
 @click.group(context_settings=CONTEXT_SETTINGS)
@@ -158,7 +171,8 @@ def plot(
             fps=kwargs["fps"],
             plot_style={"lw": kwargs["linewidth"]},
         )
-        anim.save(output, fps=kwargs["fps"])
+        # matplotlib takes a float, its stubs say int
+        anim.save(output, fps=kwargs["fps"])  # type: ignore[arg-type]
 
     else:
         output = output or outf.with_suffix(".png")
@@ -168,7 +182,8 @@ def plot(
             mintrace=int(kwargs["mintrace"]),
             plot_style={"lw": kwargs["linewidth"], "ms": kwargs["markersize"]},
         )
-        axes.figure.savefig(output, bbox_inches="tight")
+        # plot_trajectories made a Figure (not a SubFigure)
+        cast(Figure, axes.figure).savefig(output, bbox_inches="tight")
 
 
 @tintx.command()
@@ -354,8 +369,9 @@ def track(
         Filename(s) or Directory where the data is stored.
 
     """
-    given: dict[str, Any] = {k: v for k, v in parameters.items() if v is not None}
-    kwargs: dict[str, Any] = {}
+    # the options left are the tuning parameters
+    given = cast(TrackingParams, {k: v for k, v in parameters.items() if v is not None})
+    kwargs: _DecodeTimes = {}
     try:
         kwargs["decode_times"] = xr.coders.CFDatetimeCoder(use_cftime=True)
     except AttributeError:

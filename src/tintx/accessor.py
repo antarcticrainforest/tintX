@@ -34,11 +34,18 @@ The same through a data array:
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable, Hashable
+from typing import TYPE_CHECKING, SupportsInt, cast
 
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
 import xarray as xr
+
+from .types import TrackingParams
+
+if TYPE_CHECKING:
+    from .reader import CRSLike, RunDirectory
 
 __all__ = ["TintAccessor", "healpix_grid"]
 
@@ -48,7 +55,7 @@ _Y_NAMES = ("lat", "latitude", "y", "rlat", "nav_lat")
 
 def healpix_grid(
     obj: xr.Dataset | xr.DataArray, var: str | None = None
-) -> tuple[int, np.ndarray | None, str] | None:
+) -> tuple[int, npt.NDArray[np.uint64] | None, str] | None:
     """HEALPix grid of a variable: ``(depth, cells or None, cell dim)``.
 
     The grid is taken from the grid mapping variable (``grid_mapping`` attr
@@ -77,7 +84,7 @@ def healpix_grid(
     )
     da = ds[var] if var is not None else next(iter(ds.data_vars.values()))
     names = [da.attrs.get("grid_mapping"), "crs"]
-    attrs: dict[str, Any] = {}
+    attrs: dict[Hashable, object] = {}
     for name in names:
         if name and name in ds.variables:
             attrs = dict(ds[name].attrs)
@@ -87,9 +94,9 @@ def healpix_grid(
     if attrs.get("grid_mapping_name") != "healpix":
         return None
     if "refinement_level" in attrs:
-        depth = int(attrs["refinement_level"])
+        depth = _as_int(attrs["refinement_level"])
     elif "healpix_nside" in attrs:
-        depth = int(np.log2(int(attrs["healpix_nside"])))
+        depth = int(np.log2(_as_int(attrs["healpix_nside"])))
     else:
         raise ValueError("HEALPix grid mapping without refinement_level")
     if str(attrs.get("indexing_scheme", "nested")).lower() != "nested":
@@ -103,6 +110,15 @@ def healpix_grid(
     if cells.size == n and np.array_equal(cells, np.arange(n, dtype="uint64")):
         return depth, None, str(dim)
     return depth, cells, str(dim)
+
+
+def _as_int(value: object) -> int:
+    """``int(value)`` of an attribute (a number or a string)."""
+    if isinstance(value, (str, bytes, SupportsInt)):
+        return int(value)
+    raise TypeError(
+        f"int() argument must be a string or a number, not {type(value).__name__!r}"
+    )
 
 
 def _coord(ds: xr.Dataset, da: xr.DataArray, names: tuple[str, ...], dim: str) -> str:
@@ -137,8 +153,8 @@ class TintAccessor:
         time: str = "time",
         x: str | None = None,
         y: str | None = None,
-        crs: Any = "epsg:4326",
-    ) -> Any:
+        crs: CRSLike = "epsg:4326",
+    ) -> RunDirectory:
         """Return a :class:`tintx.RunDirectory` of a variable on a regular grid.
 
         ``x`` and ``y`` name the longitude and latitude (or projected)
@@ -172,13 +188,13 @@ class TintAccessor:
         time: str = "time",
         x: str | None = None,
         y: str | None = None,
-        crs: Any = "epsg:4326",
+        crs: CRSLike = "epsg:4326",
         legacy: bool = False,
         leave_bar: bool = False,
         merge_split: bool | float = False,
         periodic: bool | str | None = None,
         read_steps: int | None = None,
-        **params: Any,
+        **params: float | str,
     ) -> pd.DataFrame:
         """Track a variable and return the tracks.
 
@@ -264,6 +280,8 @@ class TintAccessor:
         """
         ds, var = self._dataset(var)
         grid = healpix_grid(ds, var)
+        # the keyword arguments left are the tuning parameters
+        tuning = cast(TrackingParams, params)
         if grid is None:
             run = self.run(var, time=time, x=x, y=y, crs=crs)
             run.get_tracks(
@@ -271,7 +289,7 @@ class TintAccessor:
                 legacy=legacy,
                 merge_split=merge_split,
                 periodic=periodic,
-                **params,
+                **tuning,
             )
             return run.tracks
         if legacy:
@@ -293,7 +311,7 @@ class TintAccessor:
             levels=da.sizes[other[0]] if other else 1,
             dtype=dtype,
             merge_split=merge_split,
-            **params,
+            **tuning,
         )
         times = iter(da[time].values)
         for block in prefetch(time_blocks(da, time, read_steps)):
@@ -302,5 +320,7 @@ class TintAccessor:
         return tracker.finish()
 
 
-xr.register_dataset_accessor("tint")(TintAccessor)
-xr.register_dataarray_accessor("tint")(TintAccessor)
+# the registration functions of xarray have no annotations
+_Register = Callable[[str], Callable[[type[TintAccessor]], type[TintAccessor]]]
+cast(_Register, xr.register_dataset_accessor)("tint")(TintAccessor)
+cast(_Register, xr.register_dataarray_accessor)("tint")(TintAccessor)

@@ -46,11 +46,11 @@ Examples
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Literal
 
 from .units import has_unit
 
-config: dict[str, Any] = dict(
+DEFAULTS: dict[str, float] = dict(
     ISO_THRESH=4.0,
     FIELD_THRESH=32.0,
     ISO_SMOOTH=4.0,
@@ -62,12 +62,13 @@ config: dict[str, Any] = dict(
     MAX_SHIFT_DISP=15.0,
     GS_ALT=1500.0,
 )
-global_config: dict[str, float] = config  # alias
-DEFAULTS: dict[str, float] = dict(config)
 """The default values (not changed by :class:`set`)."""
+config: dict[str, float | str] = dict(DEFAULTS)
+"""The current values (changed by :class:`set`)."""
+global_config: dict[str, float | str] = config  # alias
 
 
-def get(key: str, default: float | None = None) -> float | None:
+def get(key: str, default: float | None = None) -> float | str | None:
     """Get a tuning parameter (case insensitive).
 
     Examples
@@ -121,7 +122,7 @@ class set:
 
     """
 
-    config: dict[str, Any]
+    config: dict[str, float | str]
     _record: list[tuple[Literal["insert", "replace"], str, float | str | None]]
 
     def __init__(
@@ -139,14 +140,14 @@ class set:
     def __enter__(self) -> set:
         return self
 
-    def __exit__(self, *args: Any) -> None:
+    def __exit__(self, *args: object) -> None:
         for op, key, value in reversed(self._record):
-            if op == "replace":
-                self.config[key] = cast(float, value)
+            if op == "replace" and value is not None:
+                self.config[key] = value
             else:  # insert
                 self.config.pop(key, None)
 
-    def get(self, key: str, default: float | None = None) -> float | None:
+    def get(self, key: str, default: float | None = None) -> float | str | None:
         """Get a tuning parameter, as :func:`tintx.config.get`.
 
         Examples
@@ -163,7 +164,7 @@ class set:
         self,
         key: str,
         value: float | str,
-        cfg: dict[str, Any],
+        cfg: dict[str, float | str],
         record: bool = True,
     ) -> None:
         """Set ``cfg[key] = value``, recorded for the rollback of ``with``.

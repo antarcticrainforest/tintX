@@ -50,6 +50,7 @@ dev = ["maturin>=1.9", "pre-commit", "tox"]
 tests = [
     "healpix-geo",
     "mypy",
+    "pandas-stubs",
     "pytest",
     "pytest-benchmark",
     "pytest-cov",
@@ -57,6 +58,11 @@ tests = [
     "pytest-xdist",
     "rasterio",
     "ruff",
+    "scipy-stubs",
+    "types-geopandas",
+    "types-rasterio",
+    "types-shapely",
+    "types-tqdm",
 ]
 docs = [
     "healpix-geo",
@@ -100,7 +106,6 @@ ignore = ["D105", "D107", "D203", "D213"]
 [tool.pytest.ini_options]
 env = [
     "MPLBACKEND=agg",
-    "DATA_FILES={PWD}/docs/source/_static/data",
 ]
 filterwarnings = ["ignore::UserWarning"]
 addopts = "--doctest-modules"
@@ -108,17 +113,13 @@ testpaths = ["tests", "src/tintx"]
 
 [tool.mypy]
 python_version = "3.11"
-files = "src/tintx"
-strict = false
-warn_unused_ignores = true
+files = ["src/tintx", "docs/run_examples.py"]
+# stubs for the parts of cftime, cartopy and healpix_geo that tintX uses
+mypy_path = "typings"
+strict = true
+# no Any: neither written nor coming in from untyped libraries
+disallow_any_explicit = true
+disallow_any_unimported = true
+disallow_any_decorated = true
 warn_unreachable = true
 show_error_codes = true
-install_types = true
-non_interactive = true
-warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-disallow_untyped_decorators = true
-warn_redundant_casts = true
-ignore_missing_imports = true

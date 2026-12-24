@@ -13,19 +13,27 @@ import numpy as np
 import pandas as pd
 from scipy import ndimage
 
-from .types import ConfigType, GridType
+from .types import (
+    BoolArray,
+    ConfigType,
+    Datetime64,
+    FieldArray,
+    GridType,
+    IntArray,
+    LabelArray,
+)
 
 
 def parse_grid_datetime(
     grid_obj: GridType,
-) -> np.datetime64 | cftime.datetime:
+) -> Datetime64 | cftime.datetime:
     """Obtains datetime object from the data dictionary."""
     return grid_obj.time
 
 
-def get_grid_size(grid_obj: GridType) -> np.ndarray:
+def get_grid_size(grid_obj: GridType) -> IntArray:
     """Calculates grid size per dimension given a grid object."""
-    return np.array(grid_obj.data.shape)
+    return np.array(grid_obj.data.shape, dtype=np.int64)
 
 
 def get_radar_info(radar: tuple[float, float]) -> dict[str, float]:
@@ -41,14 +49,14 @@ def get_grid_alt(
     return int(np.round(alt_meters / grid_size[0]))
 
 
-def get_vert_projection(grid: np.ndarray, thresh: float | int = 40) -> np.ndarray:
+def get_vert_projection(grid: FieldArray, thresh: float | int = 40) -> BoolArray:
     """Returns boolean vertical projection from grid."""
     return np.any(grid > thresh, axis=0)
 
 
 def get_filtered_frame(
-    grid: np.ndarray, min_size: float, thresh: int | float
-) -> np.ndarray:
+    grid: FieldArray, min_size: float, thresh: int | float
+) -> LabelArray:
     """Returns a labeled frame from gridded radar data. Smaller objects
     are removed and the rest are labeled.
     """
@@ -58,7 +66,7 @@ def get_filtered_frame(
     return frame
 
 
-def clear_small_echoes(label_image: np.ndarray, min_size: float) -> np.ndarray:
+def clear_small_echoes(label_image: LabelArray, min_size: float) -> LabelArray:
     """Takes in binary image and clears objects less than min_size."""
     flat_image = pd.Series(label_image.flatten())
     flat_image = flat_image[flat_image > 0]
@@ -67,13 +75,13 @@ def clear_small_echoes(label_image: np.ndarray, min_size: float) -> np.ndarray:
 
     for obj in small_objects:
         label_image[label_image == obj] = 0
-    label_image = ndimage.label(label_image)
-    return label_image[0]
+    relabelled: LabelArray = ndimage.label(label_image)[0]
+    return relabelled
 
 
 def extract_grid_data(
     grid_obj: GridType, params: ConfigType
-) -> tuple[np.ndarray, np.ndarray]:
+) -> tuple[FieldArray, LabelArray]:
     """Get filtered grid frame and raw grid slice at global shift altitude."""
     masked = grid_obj.data.filled(0)
     raw = masked[0, :, :]

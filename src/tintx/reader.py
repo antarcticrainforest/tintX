@@ -6,29 +6,46 @@ from __future__ import annotations
 
 import hashlib
 import warnings
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import datetime
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import ClassVar, Protocol, cast
 
 import geopandas as gpd
 import matplotlib as mpl
 import pandas as pd
 import pyproj
+import shapely
 import xarray as xr
 from cartopy.crs import AzimuthalEquidistant, Projection
 from cartopy.mpl.geoaxes import GeoAxesSubplot
+from matplotlib.animation import FuncAnimation
 from shapely import wkt
 from tqdm.auto import tqdm
 
 from .config import set as set_config
-from .helpers import MetaData, convert_to_cftime, get_grids
+from .helpers import (
+    MetaData,
+    OpenArgs,
+    TrackMeta,
+    convert_to_cftime,
+    get_grids,
+    get_storer,
+)
 from .tracks import Cell_tracks
-from .types import GridType
+from .types import FloatArray, GridType, Outline, TrackingParams
 from .units import has_unit
 from .visualization import full_domain, plot_traj
 
 __all__ = ["RunDirectory"]
+
+CRSLike = str | pyproj.CRS | Projection
+"""A coordinate reference system: a string, pyproj or cartopy."""
+
+
+class _OpenMfdataset(Protocol):
+    def __call__(self, paths: str | list[str], **kwargs: object) -> xr.Dataset: ...
+
 
 METRIC_DEFAULTS = {
     "search_margin": 4000.0,
@@ -85,7 +102,7 @@ class RunDirectory(Cell_tracks):
     """
 
     _files: str | list[str] = ""
-    _parameters: ClassVar[dict[str, dict[str, float]]] = {}
+    _parameters: ClassVar[dict[str, dict[str, float | str]]] = {}
     """Nested dict of tracking parameters that are saved to file."""
 
     @classmethod
@@ -99,8 +116,8 @@ class RunDirectory(Cell_tracks):
         time_coord: str = "time",
         start: str | datetime | pd.Timestamp | None = None,
         end: str | datetime | pd.Timestamp | None = None,
-        crs: str | pyproj.CRS | Projection = "epsg:4326",
-        **kwargs: Any,
+        crs: CRSLike = "epsg:4326",
+        **kwargs: object,
     ) -> RunDirectory:
         """Create a :class:`RunDirectory` object from input file(s)/directory.
 
@@ -167,7 +184,9 @@ class RunDirectory(Cell_tracks):
             _files = [str(f) for f in input_files]
         for key, value in defaults.items():
             kwargs.setdefault(key, value)
-        _dset = xr.open_mfdataset(_files, **kwargs)
+        # the keyword arguments go to xarray, which checks them
+        open_mfdataset = cast(_OpenMfdataset, xr.open_mfdataset)
+        _dset = open_mfdataset(_files, **kwargs)
         start_time = start or _dset[time_coord].isel({time_coord: 0})
         end_time = end or _dset[time_coord].isel({time_coord: -1})
 
@@ -196,7 +215,7 @@ class RunDirectory(Cell_tracks):
         time_coord: str = "time",
         x_coord: str = "lon",
         y_coord: str = "lat",
-        crs: str | pyproj.CRS | Projection = "epsg:4326",
+        crs: CRSLike = "epsg:4326",
         _files: list[str] | str = "",
     ) -> None:
         if isinstance(dataset, xr.DataArray):
@@ -210,13 +229,14 @@ class RunDirectory(Cell_tracks):
         self.time = self.data[time_coord]
         self.start = convert_to_cftime(self.time.values[0])
         self.end = convert_to_cftime(self.time.values[-1])
-        # transform crs to wkt in any case
-        if isinstance(crs, Projection):
-            self.crs = pyproj.CRS(crs.proj4_init).to_wkt()
-        elif isinstance(crs, pyproj.CRS):
-            self.crs = crs.to_wkt()
-        elif isinstance(crs, str):
-            self.crs = pyproj.CRS(crs).to_wkt()
+        # transform crs to wkt in any case (crs is checked for untyped callers)
+        given: object = crs
+        if isinstance(given, Projection):
+            self.crs = pyproj.CRS(given.proj4_init).to_wkt()
+        elif isinstance(given, pyproj.CRS):
+            self.crs = given.to_wkt()
+        elif isinstance(given, str):
+            self.crs = pyproj.CRS(given).to_wkt()
         else:
             raise TypeError(
                 "crs parameter must be a string or pyproj/cartopy projection"
@@ -357,23 +377,23 @@ class RunDirectory(Cell_tracks):
             )
         if flush:
             self.reset_tracks()
-        parameters = self._parameters.get(self._track_hash(), {})
-        parameters.update({k: float(v) for k, v in tracking_parameters.items()})
+        stored = self._parameters.get(self._track_hash(), {})
+        stored.update({k: float(v) for k, v in tracking_parameters.items()})
         with tqdm(
             self.grids,
             total=self.time.size - 1,
             desc="Tracking",
             leave=leave_bar,
         ) as pbar:
-            with set_config(**parameters) as cfg:
+            with set_config(**stored) as cfg:
                 num_tracks = self._get_tracks(self.grids, pbar, centre)
                 self._parameters[self._track_hash()] = cfg.config.copy()
             return num_tracks
 
     def _get_tracks_rust(
         self,
-        config: dict[str, Any],
-        explicit: dict[str, Any],
+        config: Mapping[str, float | str],
+        explicit: Mapping[str, float | str],
         legacy: bool,
         flush: bool,
         leave_bar: bool,
@@ -382,12 +402,11 @@ class RunDirectory(Cell_tracks):
     ) -> int:
         """Track with the Rust core and store the tracks DataFrame."""
         import numpy as np
-        import shapely
 
         from .config import DEFAULTS
         from .core import RegularTracker, _periodic, cell_sizes, periodic_axes, prefetch
 
-        params: dict[str, Any] = {
+        params: dict[str, float | str] = {
             k.lower(): v if isinstance(v, str) else float(v) for k, v in config.items()
         }
         params.pop("gs_alt", None)
@@ -402,13 +421,13 @@ class RunDirectory(Cell_tracks):
         first = next(grids)
         levels, rows, cols = first.data.shape
         lon, lat = np.asarray(first.lon.values), np.asarray(first.lat.values)
-        spacing: dict[str, Any] = {}
+        dy: FloatArray | None = None
+        dx: FloatArray | None = None
         if not legacy:
             geographic = pyproj.CRS(self.crs).is_geographic or (
                 np.nanmax(np.abs(lon)) <= 360 and np.nanmax(np.abs(lat)) <= 90
             )
             dy, dx = cell_sizes(lon, lat, geographic=geographic)
-            spacing = {"dy": dy, "dx": dx}
             if periodic is None:
                 periodic = periodic_axes(lon, geographic)
         axes = _periodic(periodic)
@@ -416,14 +435,16 @@ class RunDirectory(Cell_tracks):
         tracker = RegularTracker(
             rows,
             cols,
+            dy=dy,
+            dx=dx,
             legacy=legacy,
             levels=levels,
             dtype=dtype,
             outlines=True,
             merge_split=merge_split,
             periodic=axes,
-            **spacing,
-            **params,
+            # the keys left are the tuning parameters
+            **cast(TrackingParams, params),
         )
         with tqdm(total=self.time.size, desc="Tracking", leave=leave_bar) as pbar:
             tracker.push(first.data, first.time)
@@ -442,7 +463,7 @@ class RunDirectory(Cell_tracks):
             # corner of the first cell (also for descending coordinates)
             x0, y0 = x[0] - dxm / 2, y[0] - dym / 2
 
-        def polygon(parts: list[Any]) -> Any:
+        def polygon(parts: list[Outline]) -> shapely.Polygon | shapely.MultiPolygon:
             polys = [
                 shapely.Polygon(
                     np.c_[x0 + e[:, 0] * dxm, y0 + e[:, 1] * dym],
@@ -487,7 +508,9 @@ class RunDirectory(Cell_tracks):
             self._tracks = new
         else:
             self._tracks = pd.concat([self._tracks, new])
-        stored = {k.upper(): v for k, v in tracker.params.items()}
+        stored: dict[str, float | str] = {
+            k.upper(): v for k, v in tracker.params.items()
+        }
         stored["LEGACY"] = float(legacy)
         stored["PERIODIC_X"] = float("x" in axes)
         stored["PERIODIC_Y"] = float("y" in axes)
@@ -559,7 +582,7 @@ class RunDirectory(Cell_tracks):
                     metadata["crs"] = self.crs
                 hdf5.put("tintx_tracks", tracks, track_times=False)
                 self._metadata_reader.save(hdf5)
-            table = hdf5.get_storer("tintx_tracks")
+            table = get_storer(hdf5, "tintx_tracks")
             table.attrs.track_meta = metadata
             table.attrs.tracking_parameters = self._parameters[self._track_hash()]
 
@@ -604,15 +627,16 @@ class RunDirectory(Cell_tracks):
         """
         track_file = Path(track_file).expanduser().absolute()
         with pd.HDFStore(track_file) as hdf5:
-            tracks = pd.read_hdf(hdf5, "tintx_tracks")
-            metadata = hdf5.get_storer("tintx_tracks").attrs.track_meta.copy()
-            parameters = hdf5.get_storer("tintx_tracks").attrs.tracking_parameters
+            # save_tracks writes a DataFrame
+            tracks = cast(pd.DataFrame, pd.read_hdf(hdf5, "tintx_tracks"))
+            metadata = get_storer(hdf5, "tintx_tracks").attrs.track_meta.copy()
             coord_dataset = MetaData.dataset_from_coords(hdf5)
 
         files = metadata.pop("files", "")
         var_name = metadata.pop("var_name", "")
         start = metadata.pop("start", None) or None
         end = metadata.pop("end", None) or None
+        open_args: OpenArgs = metadata
         try:
             if dataset is None:
                 cls_instance = cls.from_files(
@@ -620,28 +644,33 @@ class RunDirectory(Cell_tracks):
                     var_name,
                     start=start,
                     end=end,
-                    **metadata,
+                    **open_args,
                 )
             else:
-                cls_instance = cls(dataset, var_name, _files=files, **metadata)
+                cls_instance = cls(dataset, var_name, _files=files, **open_args)
         except Exception as error:
             warnings.warn(
                 "Could not access original data, creating empty dataset "
                 f"the reason for the failure was:\n{error}",
                 stacklevel=2,
             )
-            cls_instance = cls(coord_dataset, var_name, **metadata)
-        cls_instance._metadata[cls_instance._track_hash()] = parameters
+            cls_instance = cls(coord_dataset, var_name, **open_args)
+        # the saved attrs.tracking_parameters are not restored (as before: the
+        # old code wrote them into a copy, the _metadata property)
         # apply geometry conversion only if geometry-column is available
         # for backwards compatibility reasons
         if "geometry" in tracks.columns:
-            tracks["geometry"] = tracks["geometry"].apply(wkt.loads)
+            tracks["geometry"] = pd.Series(
+                [wkt.loads(g) for g in tracks["geometry"]], index=tracks.index
+            )
             # add crs as wkt
             cls_instance.crs = metadata["crs"]
         cls_instance.reset_tracks(tracks)
         return cls_instance
 
-    def get_parameters(self, tracks: pd.DataFrame | None = None) -> dict[str, float]:
+    def get_parameters(
+        self, tracks: pd.DataFrame | None = None
+    ) -> dict[str, float | str]:
         """Get the parameters of given cell tracks.
 
         Parameters
@@ -686,15 +715,15 @@ class RunDirectory(Cell_tracks):
         return df_hash.hexdigest()
 
     @property
-    def _metadata(self) -> dict[str, Any]:
-        return dict(
-            x_coord=self.lons.name,
-            y_coord=self.lats.name,
-            time_coord=self.time.name,
-            var_name=self.var_name,
-            start=str(self.start),
-            end=str(self.end),
-        )
+    def _metadata(self) -> TrackMeta:
+        return {
+            "x_coord": str(self.lons.name),
+            "y_coord": str(self.lats.name),
+            "time_coord": str(self.time.name),
+            "var_name": self.var_name,
+            "start": str(self.start),
+            "end": str(self.end),
+        }
 
     def reset_tracks(self, tracks: pd.DataFrame | None = None) -> None:
         """Override the tack data with a given DataFrame.
@@ -741,7 +770,7 @@ class RunDirectory(Cell_tracks):
         tracers: bool = False,
         dt: float = 0,
         plot_style: dict[str, float | int | str] | None = None,
-    ) -> GeoAxesSubplot:
+    ) -> FuncAnimation:
         """Create a animation of tracked cells.
 
         Parameters

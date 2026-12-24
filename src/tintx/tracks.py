@@ -17,7 +17,7 @@ from tqdm.std import tqdm
 
 from .config import config as tint_config
 from .grid_utils import extract_grid_data, get_grid_size, get_radar_info
-from .helpers import Counter, GridType, Record
+from .helpers import Counter, Record
 from .matching import get_pairs
 from .objects import (
     get_object_prop,
@@ -26,7 +26,15 @@ from .objects import (
     write_tracks,
 )
 from .phase_correlation import get_global_shift
-from .types import ConfigType
+from .types import (
+    ConfigType,
+    CurrentObjectType,
+    FieldArray,
+    FloatArray,
+    GridType,
+    IntArray,
+    PairArray,
+)
 
 
 class Cell_tracks:
@@ -65,17 +73,17 @@ class Cell_tracks:
 
     def __init__(self, field: str = "reflectivity"):
         self.field = field
-        self.grid_size: np.ndarray | None = None
+        self.grid_size: IntArray | None = None
         self.radar_info: dict[str, float] | None = None
         self.last_grid: GridType | None = None
         self.counter: Counter | None = None
         self.record: Record | None = None
-        self.current_objects: dict[str, np.ndarray] | None = None
+        self.current_objects: CurrentObjectType | None = None
         self._tracks = pd.DataFrame()
 
         self._saved_record: Record | None = None
         self._saved_counter: Counter | None = None
-        self._saved_objects: dict[str, np.ndarray] | None = None
+        self._saved_objects: CurrentObjectType | None = None
 
     @property
     def params(self) -> ConfigType:
@@ -108,10 +116,10 @@ class Cell_tracks:
     def _get_tracks(
         self,
         grids: Iterator[GridType],
-        pbar: tqdm,
+        pbar: tqdm[GridType],
         centre: tuple[float, float] | None = None,
     ) -> int:
-        raw2: np.ndarray | None = None
+        raw2: FieldArray | None = None
         if self.record is None:
             # tracks object being initialized
             grid_obj2 = next(grids)
@@ -168,9 +176,9 @@ class Cell_tracks:
                 new_rain = True
                 self.current_objects = None
                 continue
-            global_shift = cast(float, get_global_shift(raw1, raw2))
+            global_shift = cast(FloatArray, get_global_shift(raw1, raw2))
             pairs = cast(
-                np.ndarray,
+                PairArray,
                 get_pairs(
                     frame1,
                     frame2,
@@ -191,7 +199,7 @@ class Cell_tracks:
                     frame1,
                     frame2,
                     pairs,
-                    cast(dict[str, np.ndarray], self.current_objects),
+                    cast(CurrentObjectType, self.current_objects),
                     cast(Counter, self.counter),
                 )
             obj_props = get_object_prop(frame1, grid_obj1, self.record, self.params)

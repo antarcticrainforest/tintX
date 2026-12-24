@@ -51,7 +51,6 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from typing import Any
 
 __all__ = ["DEGREE", "KINDS", "NATIVE", "has_unit", "parse", "resolve", "to_native"]
 
@@ -138,7 +137,7 @@ def _unit_name(text: str) -> str:
     return _ALIASES[u]
 
 
-def parse(value: Any) -> tuple[float, str | None]:
+def parse(value: float | str) -> tuple[float, str | None]:
     """Split a value into number and unit (``None`` for a plain number).
 
     Examples
@@ -168,7 +167,7 @@ def parse(value: Any) -> tuple[float, str | None]:
     return float(number), (_unit_name(unit) if unit else None)
 
 
-def has_unit(value: Any) -> bool:
+def has_unit(value: object) -> bool:
     """Return ``True`` if ``value`` is a string with a unit.
 
     >>> has_unit("4 cells"), has_unit("4"), has_unit(4.0)
@@ -185,7 +184,7 @@ _UNITS = {
 }
 
 
-def to_native(name: str, value: Any, cell: float) -> float:
+def to_native(name: str, value: float | str, cell: float) -> float:
     """Return ``value`` of parameter ``name`` in its native unit.
 
     Parameters
@@ -239,8 +238,8 @@ def to_native(name: str, value: Any, cell: float) -> float:
 
 
 def resolve(
-    params: Mapping[str, Any], cell: float | None, where: str = "legacy=True"
-) -> dict[str, Any]:
+    params: Mapping[str, float | str], cell: float | None, where: str = "legacy=True"
+) -> dict[str, float]:
     """Convert all parameters with units to native units.
 
     ``cell`` is the mean cell size (m); ``None`` where lengths are not in
@@ -259,7 +258,7 @@ def resolve(
     ValueError: min_size='4 cells': units need the default mode, not legacy=True
 
     """
-    out: dict[str, Any] = {}
+    out: dict[str, float] = {}
     for name, value in params.items():
         if cell is None:
             if has_unit(value):

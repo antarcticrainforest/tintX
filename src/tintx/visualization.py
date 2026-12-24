@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from datetime import timedelta
 from functools import partial
-from typing import Any, ClassVar
+from typing import ClassVar, Literal, cast
 
 import matplotlib as mpl
 import numpy as np
+import numpy.typing as npt
 import pandas as pd
-import xarray as xr
 from cartopy import crs
 from cartopy.mpl.geoaxes import GeoAxesSubplot
 from matplotlib import pyplot as plt
 from matplotlib.animation import FuncAnimation
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from tqdm.auto import tqdm
 
 from .helpers import convert_to_cftime
@@ -25,13 +27,13 @@ from .types import GridType
 GEO = crs.PlateCarree()
 
 
-def _is_global(lon: Any) -> bool:
+def _is_global(lon: npt.ArrayLike) -> bool:
     """``True`` if the longitudes go (almost) once around the globe."""
     lon = np.asarray(lon, dtype=float)
     return bool(np.nanmax(lon) - np.nanmin(lon) > 355)
 
 
-def central_longitude(lon: Any, focus: Any = None) -> float:
+def central_longitude(lon: npt.ArrayLike, focus: npt.ArrayLike | None = None) -> float:
     """Centre of a map that shows the longitudes ``lon``.
 
     0 for data within -180..180, else the middle of the longitude range, so
@@ -92,7 +94,8 @@ class Tracer:
 
     def update(self, nframe: int) -> None:
         self.history = self.tobj.tracks.loc[:nframe]
-        self.current = self.tobj.tracks.loc[nframe]
+        # one scan of the (scan, uid) index
+        self.current = cast(pd.DataFrame, self.tobj.tracks.loc[nframe])
 
     def _check_uid(self, uid: str) -> None:
         if uid not in self.cell_color.keys():
@@ -104,40 +107,46 @@ class Tracer:
 
     def plot(self, ax: GeoAxesSubplot) -> None:
         for uid, group in self.history.groupby(level="uid"):
-            self._check_uid(uid)
+            self._check_uid(str(uid))
             tracer = group[["lon", "lat"]]
             if uid in self.current.index:
                 ax.plot(
                     tracer.lon,
                     tracer.lat,
-                    self.cell_color[uid],
+                    self.cell_color[str(uid)],
                     transform=crs.Geodetic(),
                 )
 
 
 def _get_axes(
-    X: np.ndarray | xr.DataArray,
-    Y: np.ndarray | xr.DataArray,
+    X: npt.ArrayLike,
+    Y: npt.ArrayLike,
     ax: GeoAxesSubplot | None,
-    focus: Any = None,
+    focus: npt.ArrayLike | None = None,
     **kwargs: float | int | str,
 ) -> GeoAxesSubplot:
     centre = central_longitude(X, focus)
-    if ax is None:
+    axes: Axes | None = ax  # checked for untyped callers
+    if axes is None:
         fig = plt.figure(figsize=(10, 8))
         projection = crs.PlateCarree(central_longitude=centre)
-        ax = fig.add_subplot(111, projection=projection)
-    if not isinstance(ax, GeoAxesSubplot):
+        axes = fig.add_subplot(111, projection=projection)
+    if not isinstance(axes, GeoAxesSubplot):
         raise TypeError("Ax should be a cartopy GeoAxesSubplot object")
     lon, lat = np.asarray(X, dtype=float), np.asarray(Y, dtype=float)
-    extent = [np.nanmin(lon), np.nanmax(lon), np.nanmin(lat), np.nanmax(lat)]
+    extent = [
+        float(np.nanmin(lon)),
+        float(np.nanmax(lon)),
+        float(np.nanmin(lat)),
+        float(np.nanmax(lat)),
+    ]
     if _is_global(lon):
         # the whole globe, from edge to edge of the map
         extent[:2] = [centre - 179.999, centre + 179.999]
-    ax.set_extent([float(e) for e in extent], crs=GEO)
-    kwargs.setdefault("resolution", "10m")
-    ax.coastlines(**kwargs)
-    return ax
+    axes.set_extent(extent, crs=GEO)
+    resolution = kwargs.pop("resolution", "10m")
+    axes.coastlines(str(resolution), **kwargs)
+    return axes
 
 
 def _gen_from_grids(
@@ -164,13 +173,19 @@ def full_domain(
     tracers: bool = False,
     dt: float = 0,
     plot_style: dict[str, float | int | str] | None = None,
-) -> GeoAxesSubplot:
+) -> FuncAnimation:
     alt = alt or tobj.params["GS_ALT"]
     plot_style = plot_style or {}
-    shading = plot_style.pop("shading", "auto")
+    # checked by matplotlib
+    shading = cast(
+        Literal["flat", "nearest", "gouraud", "auto"],
+        plot_style.pop("shading", "auto"),
+    )
     if tracers:
         tracer = Tracer(tobj)
-    nframes = tobj._tracks.index.levels[0].max()
+    # the tracks have a (scan, uid) index
+    index = cast(pd.MultiIndex, tobj._tracks.index)
+    nframes = index.levels[0].max()
     title = plot_style.pop("title", "")
     grid = next(grids)
     new_ax = _get_axes(grid.lon, grid.lat, ax, **plot_style)
@@ -189,9 +204,9 @@ def full_domain(
         transform=GEO,
     )
 
-    ann: dict[str, mpl.text.Annotation] = {}
+    ann: dict[Hashable, mpl.text.Annotation] = {}
 
-    def _update(enum: tuple[int, GridType], title: str = "") -> None:
+    def _update(enum: tuple[int, GridType], title: float | int | str = "") -> None:
         for annotation in ann.values():
             try:
                 annotation.remove()
@@ -209,8 +224,8 @@ def full_domain(
             "%Y-%m-%d %H:%M"
         )
         new_ax.set_title(f"{title_text}{time_str}")
-        if nframe in tobj._tracks.index.levels[0]:
-            frame_tracks = tobj._tracks.loc[nframe]
+        if nframe in index.levels[0]:
+            frame_tracks = cast(pd.DataFrame, tobj._tracks.loc[nframe])
             if tracers:
                 tracer.update(nframe)
                 tracer.plot(new_ax)
@@ -220,12 +235,13 @@ def full_domain(
                 x = frame_tracks["lon"].iloc[ind]
                 y = frame_tracks["lat"].iloc[ind]
                 xy = new_ax.projection.transform_point(x, y, GEO)
-                ann[uid] = new_ax.annotate(uid, xy, fontsize=20)
+                ann[uid] = new_ax.annotate(str(uid), xy, fontsize=20)
 
     frames = enumerate(_gen_from_grids(nframes, grid, grids))
     animation = FuncAnimation(
-        new_ax.get_figure(),
-        partial(_update, title=title),  # type: ignore
+        # the figure of the axes (FuncAnimation also works with a SubFigure)
+        cast(Figure, new_ax.get_figure()),
+        partial(_update, title=title),
         cache_frame_data=False,
         frames=frames,
         interval=1000 / fps,
@@ -236,8 +252,8 @@ def full_domain(
 
 def plot_traj(
     traj: pd.DataFrame,
-    X: np.ndarray | xr.DataArray,
-    Y: np.ndarray | xr.DataArray,
+    X: npt.ArrayLike,
+    Y: npt.ArrayLike,
     label: bool = False,
     ax: GeoAxesSubplot | None = None,
     uids: list[str] | None = None,
@@ -283,10 +299,10 @@ def plot_traj(
 
     """
     plot_style = plot_style or {}
-    _plot_style = dict(linewidth=1)
+    _plot_style: dict[str, float | int | str] = dict(linewidth=1)
     resolution = plot_style.pop("resolution", "10m")
     _plot_style.update(**_normalize_kwargs(plot_style, "line2d"))
-    size = _plot_style.pop("markersize", 50)
+    marker_size = _plot_style.pop("markersize", 50)
     ax = _get_axes(X, Y, ax, focus=traj["lon"], resolution=resolution, **_plot_style)
     proj = ax.projection
     if len(traj) == 0:
@@ -304,17 +320,32 @@ def plot_traj(
     for particle in uids:
         x1 = x[:, particle].values
         y1 = y[:, particle].values
-        mean1 = val[:, particle].values.mean()
+        mean1 = val[:, particle].to_numpy().mean()
         if x1.shape[0] > int(mintrace) and mean1 >= thresh:
             # geodetic lines: a track that crosses the edge of the map (e.g.
             # 360 -> 0 degrees) is not drawn across the whole map
-            im = ax.plot(x1, y1, color=color, transform=crs.Geodetic(), **_plot_style)
+            # scalex, scaley and data named so that the style goes to **kwargs
+            im = ax.plot(
+                x1,
+                y1,
+                scalex=True,
+                scaley=True,
+                data=None,
+                color=color,
+                transform=crs.Geodetic(),
+                **_plot_style,
+            )
             sc_color = im[0].get_color()
             ax.scatter(
-                x1[0], y1[0], marker="o", color=sc_color, s=[size], transform=GEO
+                x1[0], y1[0], marker="o", color=sc_color, s=[marker_size], transform=GEO
             )
             ax.scatter(
-                x1[-1], y1[-1], marker="*", color=sc_color, s=[size], transform=GEO
+                x1[-1],
+                y1[-1],
+                marker="*",
+                color=sc_color,
+                s=[marker_size],
+                transform=GEO,
             )
             if label:
                 mid = int(x1.size / 2)
@@ -337,7 +368,9 @@ def plot_traj(
     return ax
 
 
-def _normalize_kwargs(kwargs: dict[str, Any], kind: str = "patch") -> dict[str, Any]:
+def _normalize_kwargs(
+    kwargs: dict[str, float | int | str], kind: str = "patch"
+) -> dict[str, float | int | str]:
     """Convert matplotlib keywords from short to long form."""
     # Source:
     # github.com/tritemio/FRETBursts/blob/fit_experim/fretbursts/burst_plot.py

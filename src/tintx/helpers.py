@@ -5,17 +5,72 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Hashable, Iterator
 from datetime import datetime, timedelta
-from typing import cast
+from typing import Protocol, cast
 
 import cftime
 import numpy as np
 import pandas as pd
 import xarray as xr
 from dask import array as dask_array
+from typing_extensions import TypedDict
 
-from .grid_utils import GridType, get_grid_size, parse_grid_datetime
+from .grid_utils import get_grid_size, parse_grid_datetime
+from .types import (
+    CurrentObjectType,
+    Datetime64,
+    FloatArray,
+    GridType,
+    IntArray,
+    StrArray,
+    Timedelta64,
+)
+
+
+class OpenArgs(TypedDict, total=False):
+    """Keyword arguments of :class:`tintx.RunDirectory` kept with the tracks."""
+
+    x_coord: str
+    y_coord: str
+    time_coord: str
+    crs: str
+
+
+class TrackMeta(OpenArgs, total=False):
+    """Metadata of the tracks saved with :meth:`tintx.RunDirectory.save_tracks`."""
+
+    var_name: str
+    start: str
+    end: str
+    files: str | list[str]
+
+
+class StorerAttrs(Protocol):
+    """Attributes that tintX keeps on the nodes of an HDF5 store."""
+
+    attrs: dict[Hashable, object]
+    dim_attrs: dict[str, dict[Hashable, object]]
+    var_attrs: dict[Hashable, object]
+    dims: tuple[str, ...]
+    track_meta: TrackMeta
+    tracking_parameters: dict[str, float | str]
+
+
+class Storer(Protocol):
+    """A node of an HDF5 store (:meth:`pandas.HDFStore.get_storer`)."""
+
+    attrs: StorerAttrs
+
+
+class _StorerSource(Protocol):
+    def get_storer(self, key: str) -> Storer: ...
+
+
+def get_storer(store: pd.HDFStore, key: str) -> Storer:
+    """Return ``store.get_storer(key)``."""
+    # pandas-stubs has no HDFStore.get_storer (pandas has it)
+    return cast(_StorerSource, store).get_storer(key)
 
 
 class MetaData:
@@ -46,7 +101,7 @@ class MetaData:
     @property
     def coords(self) -> pd.DataFrame:
         """Get the coordinates of the DataArray in a pandas DataFrame."""
-        coords: dict[str, pd.Series] = {
+        coords: dict[str, pd.Series[float]] = {
             str(v): pd.Series(self.dataset[v].values)
             for v in self.dataset[self.variable].dims
             if v != self._time
@@ -55,28 +110,28 @@ class MetaData:
         return pd.DataFrame(coords)
 
     @property
-    def time(self) -> np.ndarray:
+    def time(self) -> IntArray | FloatArray:
         """Get a number representation of the time vector in."""
         return np.array([self._to_num(t) for t in self.dataset[self._time].values])
 
-    def _to_num(self, time: cftime.datetime | np.datetime64) -> int:
+    def _to_num(self, time: cftime.datetime | Datetime64) -> int | float:
         cf_time = convert_to_cftime(time)
-        return cftime.date2num(
-            cf_time, units=self.time_units, calendar=cf_time.calendar
-        )
+        num = cftime.date2num(cf_time, units=self.time_units, calendar=cf_time.calendar)
+        # an integer for whole seconds, else a float
+        return int(num) if isinstance(num, np.integer) else float(num)
 
     @property
     def calendar(self) -> str:
         cf_time = convert_to_cftime(self.dataset[self._time].values[0])
         return cf_time.calendar
 
-    def to_dataframe(self, var_name: str) -> pd.DataFrame | pd.Series:
+    def to_dataframe(self, var_name: str) -> pd.DataFrame | pd.Series[float]:
         """Convert the values of a dataset variable to a dataframe."""
         if len(self.dataset[var_name].shape) == 1:
             return pd.Series(self.dataset[var_name].values)
         return pd.DataFrame(self.dataset[var_name].values)
 
-    def save(self, buffer: pd.io.pytables.Table) -> None:
+    def save(self, buffer: pd.HDFStore) -> None:
         """Save attrs to a hdf5 store object."""
         self.coords.to_hdf(buffer, key="dims")
         self.to_dataframe(self._x_coord).to_hdf(buffer, key="x_coord")
@@ -87,35 +142,36 @@ class MetaData:
         y_attrs["short_name"] = self._y_coord
         y_attrs["dims"] = self.dataset[self._y_coord].dims
         x_attrs["dims"] = self.dataset[self._x_coord].dims
-        buffer.get_storer("x_coord").attrs.attrs = x_attrs
-        buffer.get_storer("y_coord").attrs.attrs = y_attrs
-        buffer.get_storer("x_coord").attrs.attrs = x_attrs
-        buffer.get_storer("y_coord").attrs.attrs = y_attrs
+        get_storer(buffer, "x_coord").attrs.attrs = x_attrs
+        get_storer(buffer, "y_coord").attrs.attrs = y_attrs
+        get_storer(buffer, "x_coord").attrs.attrs = x_attrs
+        get_storer(buffer, "y_coord").attrs.attrs = y_attrs
         dim_attrs = {v: self.dataset[v].attrs for v in self.dims}
         dim_attrs[self._time].setdefault("calendar", self.calendar)
         dim_attrs[self._time]["units"] = self.time_units
         var_attrs = self.dataset[self.variable].attrs
         var_attrs["time_coord"] = self._time
         var_attrs["short_name"] = self.variable
-        buffer.get_storer("dims").attrs.dim_attrs = dim_attrs
-        buffer.get_storer("dims").attrs.var_attrs = var_attrs
-        buffer.get_storer("dims").attrs.dims = self.dims
+        get_storer(buffer, "dims").attrs.dim_attrs = dim_attrs
+        get_storer(buffer, "dims").attrs.var_attrs = var_attrs
+        get_storer(buffer, "dims").attrs.dims = self.dims
 
     @staticmethod
-    def dataset_from_coords(buffer: pd.io.pytables.Table) -> xr.Dataset:
+    def dataset_from_coords(buffer: pd.HDFStore) -> xr.Dataset:
         """Create a xarray Dataset from metadata save in a pytable."""
         dims_df = buffer.get("dims")
-        storer_obj = buffer.get_storer("dims")
-        x_coords_attrs = buffer.get_storer("x_coord").attrs.attrs.copy()
-        y_coords_attrs = buffer.get_storer("y_coord").attrs.attrs.copy()
+        storer_obj = get_storer(buffer, "dims")
+        x_coords_attrs = get_storer(buffer, "x_coord").attrs.attrs.copy()
+        y_coords_attrs = get_storer(buffer, "y_coord").attrs.attrs.copy()
         var_attrs = storer_obj.attrs.var_attrs.copy()
         var_attrs["history"] = f"{datetime.now().isoformat()}: Created empty dataset"
         coord_attrs = storer_obj.attrs.dim_attrs.copy()
-        time_coord = var_attrs.pop("time_coord")
-        metadata = buffer.get_storer("tintx_tracks").attrs.track_meta.copy()
-        shape = []
-        data = {}
-        coords = [x_coords_attrs["short_name"], y_coords_attrs["short_name"]]
+        # the names, units and calendar were written as strings by save
+        time_coord = str(var_attrs.pop("time_coord"))
+        metadata = get_storer(buffer, "tintx_tracks").attrs.track_meta.copy()
+        shape: list[int] = []
+        data: dict[Hashable, xr.DataArray] = {}
+        coords = [str(x_coords_attrs["short_name"]), str(y_coords_attrs["short_name"])]
         for dim in storer_obj.attrs.dims:
             data[dim] = xr.DataArray(
                 dims_df[dim].dropna().values,
@@ -126,8 +182,8 @@ class MetaData:
             shape.append(data[dim].shape[0])
         data[time_coord].data = cftime.num2date(
             data[time_coord].data,
-            coord_attrs[time_coord]["units"],
-            coord_attrs[time_coord]["calendar"],
+            str(coord_attrs[time_coord]["units"]),
+            str(coord_attrs[time_coord]["calendar"]),
         )
         data[metadata["var_name"]] = xr.DataArray(
             dask_array.zeros(shape),
@@ -137,13 +193,13 @@ class MetaData:
         ).chunk({time_coord: 1})
         data[coords[0]] = xr.DataArray(
             buffer.get("x_coord").values,
-            dims=x_coords_attrs.pop("dims"),
+            dims=cast(tuple[str, ...], x_coords_attrs.pop("dims")),
             name=coords[0],
             attrs=x_coords_attrs,
         )
         data[coords[1]] = xr.DataArray(
             buffer.get("y_coord").values,
-            dims=y_coords_attrs.pop("dims"),
+            dims=cast(tuple[str, ...], y_coords_attrs.pop("dims")),
             name=coords[1],
             attrs=y_coords_attrs,
         )
@@ -172,7 +228,7 @@ class Counter:
         self.uid: int = -1
         self.cid: dict[str, int] = {}
 
-    def next_uid(self, count: int = 1) -> np.ndarray:
+    def next_uid(self, count: int = 1) -> StrArray:
         """Incremented for every new independently formed cell."""
         new_uids = self.uid + np.arange(count) + 1
         self.uid += count
@@ -215,8 +271,8 @@ class Record:
 
     def __init__(self, grid_obj: GridType) -> None:
         self.scan = -1
-        self.time: np.datetime64 | cftime.datetime | None = None
-        self.interval: timedelta | np.timedelta64 | None = None
+        self.time: Datetime64 | cftime.datetime | None = None
+        self.interval: timedelta | Timedelta64 | None = None
         self.interval_ratio: float | None = None
         self.grid_size = get_grid_size(grid_obj)
         self.shifts = pd.DataFrame()
@@ -238,10 +294,10 @@ class Record:
 
     def record_shift(
         self,
-        corr: float,
-        gl_shift: float,
-        l_heads: np.ndarray | None,
-        local_shift: float,
+        corr: FloatArray,
+        gl_shift: FloatArray,
+        l_heads: FloatArray | None,
+        local_shift: FloatArray,
         case: int,
     ) -> None:
         """Records corrected shift, phase shift, global shift, and last
@@ -252,18 +308,21 @@ class Record:
         if l_heads is None:
             l_heads = np.ma.array([-999, -999], mask=[True, True])
 
-        new_shift_record = pd.DataFrame()
-        new_shift_record["scan"] = [self.scan]
-        new_shift_record["uid"] = ["uid"]
-        new_shift_record["corrected"] = [corr]
-        new_shift_record["global"] = [gl_shift]
-        new_shift_record["last_heads"] = [l_heads]
-        new_shift_record["phase"] = [local_shift]
-        new_shift_record["case"] = [case]
+        new_shift_record = pd.DataFrame(
+            {
+                "scan": [self.scan],
+                "uid": ["uid"],
+                "corrected": [corr],
+                "global": [gl_shift],
+                "last_heads": [l_heads],
+                "phase": [local_shift],
+                "case": [case],
+            }
+        )
 
         self.new_shifts = pd.concat([self.new_shifts, new_shift_record])
 
-    def add_uids(self, current_objects: pd.DataFrame) -> None:
+    def add_uids(self, current_objects: CurrentObjectType) -> None:
         """Because of the chronology of the get_tracks process, object uids
         cannot be added to the shift record at the time of correction, so they
         must be added later in the process.
@@ -288,21 +347,25 @@ class Record:
             return
         time2 = parse_grid_datetime(grid_obj2)
         old_diff = self.interval
-        self.interval = cast(timedelta | np.timedelta64, time2 - self.time)
+        if isinstance(time2, np.datetime64) and isinstance(self.time, np.datetime64):
+            self.interval = time2 - self.time
+        else:
+            # one type for both: cftime (as from get_grids)
+            self.interval = convert_to_cftime(time2) - convert_to_cftime(self.time)
         inter_val_s = get_interval(self.interval)
         if old_diff is not None:
             diff = get_interval(old_diff)
             self.interval_ratio = inter_val_s / diff
 
 
-def get_interval(interval: timedelta | np.timedelta64) -> float:
+def get_interval(interval: timedelta | Timedelta64) -> float:
     """Get a timeinterval in total seconds."""
     if isinstance(interval, np.timedelta64):
         return float(interval / np.timedelta64(1, "s"))
     return interval.total_seconds()
 
 
-def convert_to_cftime(time: np.datetime64 | cftime.datetime) -> cftime.datetime:
+def convert_to_cftime(time: Datetime64 | cftime.datetime) -> cftime.datetime:
     """Convert a dateim to a cftime object."""
     if isinstance(time, np.datetime64):
         t = datetime.fromisoformat(str(time).partition(".")[0])
@@ -331,7 +394,7 @@ def get_grids(
         block = da[start:stop].values
         for k, s in enumerate(range(start, stop)):
             time = convert_to_cftime(
-                cast(np.datetime64 | cftime.datetime, times[s].values)
+                cast(Datetime64 | cftime.datetime, times[s].values)
             )
             mask_data = np.ma.masked_invalid(block[k])
             if len(mask_data.shape) < 3:
