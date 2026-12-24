@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
-from typing import NamedTuple, NotRequired
+from typing import NamedTuple, NotRequired, TypeAlias
 
 import cftime
 import numpy as np
@@ -12,11 +12,12 @@ import xarray as xr
 from shapely.geometry.base import BaseGeometry
 from typing_extensions import TypedDict
 
-Datetime64 = np.datetime64[date | int | None]
+# Aliases as strings: numpy < 2.6 cannot subscript its scalar types at run time.
+Datetime64: TypeAlias = "np.datetime64[date | int | None]"
 """A numpy datetime64 of any unit."""
-Timedelta64 = np.timedelta64[timedelta | int | None]
+Timedelta64: TypeAlias = "np.timedelta64[timedelta | int | None]"
 """A numpy timedelta64 of any unit."""
-ObjectArray = npt.NDArray[np.object_[object]]
+ObjectArray: TypeAlias = "npt.NDArray[np.object_[object]]"
 """Array of Python objects (e.g. cftime dates)."""
 ObjId = int | float | np.int32 | np.int64
 """Label of an object in a frame."""
@@ -24,9 +25,11 @@ FloatArray = npt.NDArray[np.float64]
 """Array of float64 values (coordinates, shifts, cell sizes)."""
 FieldArray = npt.NDArray[np.float32 | np.float64]
 """Array of the tracked field (float32 or float64)."""
-MaskedField = np.ma.MaskedArray[tuple[int, ...], np.dtype[np.float32 | np.float64]]
+MaskedField: TypeAlias = (
+    "np.ma.MaskedArray[tuple[int, ...], np.dtype[np.float32 | np.float64]]"
+)
 """Masked array of the tracked field."""
-MaskedFloat = np.ma.MaskedArray[tuple[int, ...], np.dtype[np.float64]]
+MaskedFloat: TypeAlias = "np.ma.MaskedArray[tuple[int, ...], np.dtype[np.float64]]"
 """Masked array of float64 values."""
 LabelArray = npt.NDArray[np.int32]
 """Labelled objects of a frame (0: no object), as of :func:`scipy.ndimage.label`."""
@@ -40,17 +43,17 @@ StrArray = npt.NDArray[np.str_]
 """Array of strings (uids)."""
 PairArray = npt.NDArray[np.float64] | npt.NDArray[np.intp]
 """Ids of the matched objects of the next frame (0 or -1: none)."""
-TimeLike = (
-    cftime.datetime
-    | datetime
-    | Datetime64
-    | np.int64
-    | float
-    | str
-    | npt.NDArray[Datetime64]
-    | ObjectArray
-    | npt.NDArray[np.int64]
-    | npt.NDArray[np.float64]
+TimeLike: TypeAlias = (
+    "cftime.datetime"
+    " | datetime"
+    " | Datetime64"
+    " | np.int64"
+    " | float"
+    " | str"
+    " | npt.NDArray[Datetime64]"
+    " | ObjectArray"
+    " | npt.NDArray[np.int64]"
+    " | npt.NDArray[np.float64]"
 )
 """Time of a frame: cftime, datetime (also pandas), numpy, a number or a
 0-d array of one."""

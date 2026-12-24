@@ -100,7 +100,7 @@ def shifts_disagree(
     shift_1 = shift1 * record.grid_size[1:]
     shift_2 = shift2 * record.grid_size[1:]
     shift_disparity = euclidean_dist(shift_1, shift_2)
-    interval = get_interval(cast(timedelta | Timedelta64, record.interval))
+    interval = get_interval(cast("timedelta | Timedelta64", record.interval))
     return bool(shift_disparity / interval > params["MAX_SHIFT_DISP"])
 
 
@@ -108,7 +108,7 @@ def clip_shift(shift: FloatArray, record: Record, params: ConfigType) -> FloatAr
     """Clips shift according to MAX_FLOW_MAG paramter."""
     shift_meters = shift * record.grid_size[1:]
     shift_mag = np.linalg.norm(shift_meters)
-    interval = get_interval(cast(timedelta | Timedelta64, record.interval))
+    interval = get_interval(cast("timedelta | Timedelta64", record.interval))
     velocity = shift_mag / interval
 
     unit = shift_meters / shift_mag

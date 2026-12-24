@@ -394,7 +394,7 @@ def get_grids(
         block = da[start:stop].values
         for k, s in enumerate(range(start, stop)):
             time = convert_to_cftime(
-                cast(Datetime64 | cftime.datetime, times[s].values)
+                cast("Datetime64 | cftime.datetime", times[s].values)
             )
             mask_data = np.ma.masked_invalid(block[k])
             if len(mask_data.shape) < 3:
