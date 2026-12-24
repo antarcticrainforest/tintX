@@ -1,0 +1,75 @@
+# tox environments for everything the CI checks. Run them all with `tox`,
+# or one with `tox -e lint`, `tox -e types`, `tox -e py313`, `tox -e docs`,
+# `tox -e examples -- docs/src/examples/radar.md`, `tox -e rust`.
+requires = ["tox>=4.21"]
+env_list = ["lint", "types", "rust", "3.14", "3.13", "3.12", "3.11", "docs", "examples"]
+skip_missing_interpreters = true
+
+[env_run_base]
+description = "tests and doc tests with coverage on {base_python}"
+# editable: the doc tests of src/tintx import the package from there
+package = "editable"
+extras = ["tests"]
+pass_env = ["CARGO_*", "RUSTUP_*", "CI", "GITHUB_*", "HOME", "XDG_*"]
+set_env = { MPLBACKEND = "agg" }
+commands = [
+  [
+    "pytest", "-n", { replace = "env", name = "PYTEST_WORKERS", default = "4" },
+    "--cov=tintx", "--cov-report=term", "--cov-report=xml",
+    { replace = "posargs", extend = true },
+  ],
+]
+
+[env.lint]
+description = "ruff: lint and format"
+skip_install = true
+deps = ["ruff"]
+commands = [
+  ["ruff", "check", "src", "tests", "conftest.py", "docs/run_examples.py", "typings"],
+  ["ruff", "format", "--check", "src", "tests", "conftest.py", "docs/run_examples.py", "typings"],
+]
+
+[env.format]
+description = "ruff: fix the lint findings that can be fixed, format"
+skip_install = true
+deps = ["ruff"]
+commands = [
+  ["ruff", "check", "--fix", "src", "tests", "conftest.py", "docs/run_examples.py", "typings"],
+  ["ruff", "format", "src", "tests", "conftest.py", "docs/run_examples.py", "typings"],
+]
+
+[env.types]
+description = "mypy, strict, no Any (see [tool.mypy] in pyproject.toml)"
+extras = ["tests"]
+commands = [["mypy"]]
+
+[env.docs]
+description = "build the documentation with Zensical"
+extras = ["docs"]
+commands = [["python", "-m", "zensical", "build", "--clean"]]
+
+[env.examples]
+description = "run the example pages and check their output (pages as arguments, default all)"
+package = "wheel"
+extras = ["tests"]
+commands = [["python", "docs/run_examples.py", { replace = "posargs", extend = true }]]
+
+[env.examples-pinned]
+description = "the examples with the versions of ci/constraints.txt"
+package = "wheel"
+extras = ["tests"]
+commands = [["python", "docs/run_examples.py", { replace = "posargs", extend = true }]]
+set_env = { MPLBACKEND = "agg", PIP_CONSTRAINT = "{tox_root}/ci/constraints.txt" }
+
+[env.rust]
+description = "Rust core: cargo fmt, clippy (pedantic), tests, doc"
+skip_install = true
+allowlist_externals = ["cargo"]
+change_dir = "rust"
+set_env = { RUSTDOCFLAGS = "-D warnings" }
+commands = [
+  ["cargo", "fmt", "--check"],
+  ["cargo", "clippy", "--all-targets", "--features", "python", "--", "-D", "warnings"],
+  ["cargo", "test", "--release"],
+  ["cargo", "doc", "--no-deps"],
+]

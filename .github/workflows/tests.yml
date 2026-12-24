@@ -1,6 +1,9 @@
 name: Tests
 run-name: ${{ github.actor }} is testing the code
 
+# Every job runs one tox environment (see tox.toml): the same checks run
+# locally with `tox -e <name>`.
+
 permissions:
   contents: read
 
@@ -10,16 +13,18 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  FORCE_COLOR: "1"
 
 jobs:
   rust:
-    name: Rust core (fmt, clippy, test, doc)
+    name: Rust core (tox -e rust)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: rust
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -31,60 +36,61 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Format
-        run: cargo fmt --check
-      - name: Clippy (pedantic)
-        run: cargo clippy --all-targets --features python -- -D warnings
-      - name: Tests and doc tests
-        run: cargo test --release
-      - name: Docs
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps
+      - run: python -m pip install tox
+      - run: tox -e rust
 
   lint:
-    name: Python lint and types
+    name: Ruff (tox -e lint)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      - run: python -m pip install tox
+      - run: tox -e lint
+
+  types:
+    name: Mypy strict (tox -e types)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install
-        run: python -m pip install ".[tests]"
-      - name: Ruff
-        run: |
-          ruff check src tests conftest.py docs/run_examples.py
-          ruff format --check src tests conftest.py docs/run_examples.py
-      - name: Mypy
-        run: mypy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install tox
+      - run: tox -e types
 
   tests:
-    name: Python ${{ matrix.python-version }}
+    name: Tests, Python ${{ matrix.python-version }} (tox -e ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        shell: bash -l {0}
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
-      - uses: conda-incubator/setup-miniconda@v3
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          miniforge-version: latest
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
           python-version: ${{ matrix.python-version }}
-          activate-environment: test
-      - name: Dependencies from conda-forge
-        run: |
-          conda install -y -c conda-forge cartopy ffmpeg geopandas pytables \
-            rasterio rust maturin
-      - name: Install tintX
-        run: python -m pip install ".[tests]"
+      - name: ffmpeg for the mp4 animations
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - name: Cache the Natural Earth coastlines of cartopy
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cartopy
+          key: cartopy-natural-earth
+      - run: python -m pip install tox
       - name: Tests and doc tests
-        run: python -m pytest -n 4 --cov=tintx --cov-report=xml
+        run: tox -e ${{ matrix.python-version }}
       - name: Upload coverage to Codecov
         if: matrix.python-version == '3.13'
         uses: codecov/codecov-action@v5
@@ -93,15 +99,16 @@ jobs:
           files: coverage.xml
 
   docs:
-    name: Docs (Zensical)
+    name: Docs (tox -e docs)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Install
-        run: python -m pip install ".[docs]"
-      - name: Build
-        run: python -m zensical build --clean
+      - run: python -m pip install tox
+      - run: tox -e docs

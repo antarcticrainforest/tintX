@@ -51,8 +51,20 @@ possible to tintX:
 - [ ] Install the code in development mode: `python3 -m pip install -e .[dev]`
 - [ ] Create a new branch in the forked repository `git checkout -b my-new-branch`
 - [ ] Add your changes
-- [ ] Make sure all tests are sill running. To do so run the following commands
-    - tox
+- [ ] Make sure all checks pass: `tox` runs all of them (needs a Rust
+     toolchain), or one at a time:
+
+     | command | what it checks |
+     |---|---|
+     | `tox -e lint` | ruff lint and format (`tox -e format` fixes) |
+     | `tox -e types` | mypy, strict, no `Any` |
+     | `tox -e rust` | cargo fmt, clippy (pedantic), tests, doc |
+     | `tox -e 3.13` | tests and doc tests with coverage (also 3.11, 3.12, 3.14) |
+     | `tox -e docs` | the Zensical documentation builds |
+     | `tox -e examples` | the example pages print what they show (`-- page.md` for one) |
+     | `tox -e examples-pinned` | the same with the versions of `ci/constraints.txt` |
+
+     The CI runs the same tox environments.
 - [ ] Create a new pull request to the `main` branch of the
      [original repository](https://github.com/antarcticrainforest/tintX).
 ### Adding new Jupyter examples
