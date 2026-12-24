@@ -8,7 +8,7 @@ output, radar, satellite products. It is an adaptation of the TINT algorithm
 
 - **Fast and small.** The tracking runs in Rust, in parallel, with two frames
   in memory. The CPOL radar sample takes 0.3 s instead of 11 s with the old
-  Python code, a global 8 km CMORPH day 33 s (see [Performance](performance.md)).
+  Python code, a global 8 km CMORPH day 18 s (see [Performance](performance.md)).
 - **Any grid.** Regular latitude-longitude or projected grids, and nested
   [HEALPix](healpix.md) grids, global or regional.
 - **Correct units.** Lengths in metres, speeds in m/s and sizes in km², from

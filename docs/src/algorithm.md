@@ -62,9 +62,12 @@ children = tracks[tracks.split_from.notna()]
 
 The Python versions of tintX had errors that change the results. They are
 fixed by default; `legacy=True` keeps them, so that earlier studies can be
-reproduced (the Rust core gives the same tracks as the old Python code in
-legacy mode: uid, position, size, maximum and mean identical on the test
-cases).
+reproduced. In legacy mode the Rust core gives the same tracks as the old
+Python code on the test cases (uid, position, size, maximum and mean
+identical). On three global CMORPH steps (2055 objects) all objects are
+identical, and 11 of 1371 tracks are matched differently: their local shifts
+depend on the rounding of the FFT (error 6), so no other FFT library can
+reproduce them (numpy and `scipy.fft` differ there too).
 
 | | default | `legacy=True` |
 |---|---|---|
@@ -72,9 +75,9 @@ cases).
 | `search_margin`, `flow_margin` | metres | divided by the number of rows (columns): a cell counts as `rows` (`cols`) metres |
 | `max_flow_mag`, `max_shift_disp` | m/s | m/s with the same wrong cell size |
 | `min_size` | km² | grid cells in the detection; in the isolation test divided by (rows/1000)·(cols/1000) |
-| phase correlation | exact lag | one cell too far for even frame sizes |
+| phase correlation | exact lag, rounding noise dropped | one cell too far for even frame sizes, noise normalised |
 | missing values | 0 in all steps | 1e20 in the isolation smoothing |
-| isolation array | computed for every object | partly uninitialised memory |
+| isolation array | computed for every object | as default (old code: uninitialised for objects below `iso_thresh`) |
 
 The errors in detail:
 
@@ -84,10 +87,21 @@ The errors in detail:
 2. `min_size` was used as a number of cells. TINT converts km² to cells.
 3. The peak of the cross correlation was taken one cell too far for even
    frame sizes (an offset of +1 in the shift).
-4. The isolation column was taken from an array created with `np.empty`, so
-   some values were left from whatever was in memory before.
+4. The isolation column was taken from an array created with `np.empty`.
+   Objects without a cell above `iso_thresh` were never set and got whatever
+   was in memory: on three global CMORPH steps (`iso_thresh` 10,
+   `field_thresh` 3) 776 of 1452 such objects came out isolated. The Rust
+   core marks them as not isolated, also with `legacy=True`, so the
+   `isolated` column of old results can differ for these objects.
 5. Missing values were filled with 1e20 before the isolation smoothing; every
    object near a gap had many maxima.
+6. The phase correlation divides the cross power spectrum by its magnitude.
+   Where one image has no power the product is rounding noise (1e-16), and
+   dividing makes it a vector of length 1 with a random direction. On the
+   small windows of the local shift (often 8 x 6 cells) a seventh of the
+   entries can be such noise, and the peak moves by several cells
+   depending on the FFT library. The default mode sets entries below 1e-10
+   of the largest to zero.
 
 ### Defaults
 
@@ -113,7 +127,7 @@ the default margins grow with the cell size.
     0.07° grid (1649 x 4948 cells) the `search_margin` of the CMORPH example
     (8750) is 5.3 rows but only 1.8 columns, so objects moving east or west are
     rarely matched: one day of CMORPH gives 21 063 tracks for 37 912 objects,
-    against 8 433 tracks for 37 598 objects in the default mode with the same
+    against 8 432 tracks for 37 598 objects in the default mode with the same
     parameters converted to metres.
     Use the default mode for anything but reproducing old results.
 

@@ -11,11 +11,11 @@ tracking above the size of the loaded data.
 |---|---|---|---|---|---|
 | CPOL radar | 117 x 117 | 144 | 10.9 s | 0.6-0.8 s | 0.33 s |
 | CMORPH, docs example | 357 x 825 | 48 | 107 s | 2.0-2.6 s | 1.7 s |
-| CMORPH, global 8 km | 1649 x 4948 | 3 | 2754 s | 3.0 s | 1.9 s |
-| CMORPH, global 8 km | 1649 x 4948 | 48 | not run | 53 s | 33 s |
+| CMORPH, global 8 km | 1649 x 4948 | 3 | 2754 s | 2.5 s | 1.2 s |
+| CMORPH, global 8 km | 1649 x 4948 | 48 | not run | 47 s | 18 s |
 
-On the global grid the Rust core in legacy mode is about 900 times faster than
-the Python code.
+On the global grid the Rust core in legacy mode is about 1100 times faster
+than the Python code.
 
 Memory: CPOL 4 MiB; the CMORPH example 50 MiB (legacy) and 32 MiB
 (default); three global frames 780 MiB (legacy) and 530 MiB (default), mostly FFT

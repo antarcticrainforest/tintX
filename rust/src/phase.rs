@@ -193,6 +193,10 @@ fn plan<T: ?Sized>(
 }
 
 type RowBuffers<A, B> = (Vec<A>, Vec<B>);
+/// Relative magnitude below which an entry of the cross power spectrum is
+/// rounding noise (see [`FftCache::cross_covariance_spectra`]).
+pub const NOISE: f64 = 1e-10;
+
 type Columns<'a> = (
     usize,
     (
@@ -348,9 +352,14 @@ impl FftCache {
     /// spectrum, with the quadrants swapped as in the Python version: a
     /// shift of zero ends up at row `(rows - rows / 2) % rows` and the
     /// matching column (the middle for even sizes, one past it for odd).
-    /// With `spectral_sigma` the cross power spectrum is multiplied by the
-    /// transfer function of a Gaussian with that standard deviation (cells)
-    /// before the inverse transform.
+    /// With `spectral_sigma` (the default mode) the cross power spectrum is
+    /// multiplied by the transfer function of a Gaussian with that standard
+    /// deviation (cells) before the inverse transform, and entries whose
+    /// magnitude is below [`NOISE`] times the largest are set to zero. They
+    /// are rounding noise at frequencies where an image has no power; the
+    /// Python version (and `None` here) normalises them to 1, which adds
+    /// random phases: on small binary windows the peak then depends on how
+    /// the FFT library rounds (numpy and scipy.fft differ there).
     ///
     /// # Panics
     ///
@@ -382,6 +391,26 @@ impl FftCache {
         let row_weights: Option<Vec<f64>> =
             spectral_sigma.map(|s| (0..rows).map(|r| gauss(rows, r, s)).collect());
         let zero = Complex::new(0.0, 0.0);
+        // magnitudes below this are rounding noise (default mode only)
+        let floor = if spectral_sigma.is_some() {
+            let largest = |(x, y): (&Complex<f64>, &Complex<f64>)| (y * x.conj()).norm();
+            let max = if parallel {
+                s1.data
+                    .par_iter()
+                    .zip(&s2.data)
+                    .map(largest)
+                    .reduce(|| 0.0, f64::max)
+            } else {
+                s1.data
+                    .iter()
+                    .zip(&s2.data)
+                    .map(largest)
+                    .fold(0.0, f64::max)
+            };
+            NOISE * max
+        } else {
+            0.0
+        };
         let mut cps = take(&self.complex_pool, s1.data.len(), zero);
         // one column (frequency k along the columns) at a time
         let column = |(k, (out, (a, b))): Columns<'_>| {
@@ -391,6 +420,10 @@ impl FftCache {
                 let mut norm = product.norm();
                 if norm == 0.0 {
                     norm = 1.0;
+                }
+                if norm <= floor {
+                    *o = zero;
+                    continue;
                 }
                 *o = Complex::new(product.re / norm, product.im / norm);
                 if let Some(w) = &row_weights {
@@ -739,5 +772,45 @@ mod tests {
     fn transpose_roundtrip() {
         let m: Vec<usize> = (0..35).collect();
         assert_eq!(transpose(&transpose(&m, 5, 7), 7, 5), m);
+    }
+
+    /// The window of a small object in global CMORPH (8 x 6 cells): 7 of the
+    /// 48 entries of its cross power spectrum are rounding noise.
+    #[test]
+    fn noise_does_not_decide_the_peak() {
+        let a = "001111 000011 000000 011110 011110 000000 000000 000000";
+        let b = "000000 000001 000001 000000 000000 000000 000000 000000";
+        let bits = |s: &str| -> Vec<f64> {
+            s.chars()
+                .filter(|c| !c.is_whitespace())
+                .map(|c| if c == '1' { 1.0 } else { 0.0 })
+                .collect()
+        };
+        let (a, b, rows, cols) = (bits(a), bits(b), 8, 6);
+        let cache = FftCache::default();
+        // the same covariance computed on the transposed images rounds
+        // differently; without the noise floor the two differ by about 0.1
+        let cov = |sigma: Option<f64>| {
+            let direct = cache.cross_covariance_spectra(
+                &cache.spectrum(&a, rows, cols),
+                &cache.spectrum(&b, rows, cols),
+                sigma,
+            );
+            let at = transpose(&a, rows, cols);
+            let bt = transpose(&b, rows, cols);
+            let flipped = cache.cross_covariance_spectra(
+                &cache.spectrum(&at, cols, rows),
+                &cache.spectrum(&bt, cols, rows),
+                sigma,
+            );
+            let back = transpose(&flipped, cols, rows);
+            direct
+                .iter()
+                .zip(&back)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0, f64::max)
+        };
+        assert!(cov(Some(1e-9)) < 1e-12, "{}", cov(Some(1e-9)));
+        assert!(cov(None) > 1e-3, "{}", cov(None));
     }
 }
