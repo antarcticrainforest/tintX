@@ -580,7 +580,8 @@ impl HealpixTracker {
 }
 
 #[pymodule]
-fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pyo3(name = "_core")]
+fn core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RegularTracker>()?;
     m.add_class::<HealpixTracker>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
