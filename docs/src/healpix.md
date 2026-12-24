@@ -40,6 +40,13 @@ tracks = europe.tint.track("pr", field_thresh=3.0, min_size=433.0)
 Data with a level dimension, e.g. `(time, plev, cell)`, are tracked on the
 maximum over the levels.
 
+The data are read in blocks of time steps that fit the chunks of the store
+(at most 256 MiB, e.g. 4 steps at level 10 for chunks of 16 steps), and the
+next block is read while the current one is tracked. Reading one step at a
+time decodes every chunk again for each of its steps: one day of CMORPH at
+level 10 from a Zarr store on S3 took 20 s that way and 9 s in blocks.
+`read_steps=` sets the block length.
+
 ## How it works
 
 The steps are those of TINT, adapted to the sphere:

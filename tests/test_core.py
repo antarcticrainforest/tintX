@@ -199,6 +199,25 @@ def test_merge_split_regular() -> None:
         ds.tint.run("pr").get_tracks(engine="python", merge_split=True)
 
 
+def test_read_in_blocks() -> None:
+    """Reading HEALPix data in blocks of time steps gives the same tracks."""
+    import tintx  # noqa: F401
+    from tintx.core import block_steps
+
+    ds = _healpix(5, 6)
+    params = {"field_thresh": 1.0, "min_size": 1000.0, "search_margin": 400_000.0}
+    one = ds.tint.track("pr", read_steps=1, **params)
+    assert len(one) == 6
+    chunked = ds.chunk(time=4)
+    assert block_steps(chunked.pr) == 4
+    pd.testing.assert_frame_equal(one, chunked.tint.track("pr", **params))
+    pd.testing.assert_frame_equal(one, ds.tint.track("pr", read_steps=5, **params))
+    with pytest.raises(ValueError, match="first dimension"):
+        from tintx.core import time_blocks
+
+        next(time_blocks(ds.pr.transpose("cell", "time")))
+
+
 def test_merge_split_healpix() -> None:
     """The same on a HEALPix grid."""
     import tintx  # noqa: F401

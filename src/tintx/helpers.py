@@ -320,17 +320,27 @@ def get_grids(
     times: xr.DataArray,
     varname: str = "rain_rate",
 ) -> Iterator[GridType]:
-    dims = group[varname].dims
-    for s in range(slices[0], slices[-1]):
-        time = convert_to_cftime(cast(np.datetime64 | cftime.datetime, times[s].values))
-        mask_data = np.ma.masked_invalid(group[varname][s].values)
-        if len(mask_data.shape) < 3:
-            mask_data = mask_data[np.newaxis, :]
-        yield GridType(
-            x=group[dims[-1]],
-            y=group[dims[-2]],
-            lon=lon,
-            lat=lat,
-            data=mask_data,
-            time=time,
-        )
+    from .core import block_steps
+
+    da = group[varname]
+    dims = da.dims
+    # read several steps at once from stores chunked along time
+    steps = block_steps(da, dims[0])
+    for start in range(slices[0], slices[-1], steps):
+        stop = min(start + steps, slices[-1])
+        block = da[start:stop].values
+        for k, s in enumerate(range(start, stop)):
+            time = convert_to_cftime(
+                cast(np.datetime64 | cftime.datetime, times[s].values)
+            )
+            mask_data = np.ma.masked_invalid(block[k])
+            if len(mask_data.shape) < 3:
+                mask_data = mask_data[np.newaxis, :]
+            yield GridType(
+                x=group[dims[-1]],
+                y=group[dims[-2]],
+                lon=lon,
+                lat=lat,
+                data=mask_data,
+                time=time,
+            )

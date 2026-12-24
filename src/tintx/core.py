@@ -39,7 +39,7 @@ True
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Hashable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Union
 
@@ -187,6 +187,64 @@ def prefetch(frames: Iterable[Any], depth: int = 1) -> Iterator[Any]:
                 break
             pending.append(pool.submit(next, iterator, sentinel))
             yield item
+
+
+#: Largest block of time steps read at once by :func:`time_blocks` (bytes).
+BLOCK_BYTES = 256 * 2**20
+
+
+def block_steps(da: Any, time: Hashable = "time", max_bytes: int = BLOCK_BYTES) -> int:
+    """Return the number of time steps to read at once from ``da``.
+
+    Reading one step at a time from a store whose chunks hold several steps
+    decodes every chunk again for each step. This returns the time chunk
+    length of the store (or of the dask array), or its largest divisor whose
+    block stays below ``max_bytes``; 1 without chunks along time.
+
+    Examples
+    --------
+    >>> import numpy as np, xarray as xr
+    >>> da = xr.DataArray(np.zeros((48, 1000), "f4"), dims=("time", "cell"))
+    >>> block_steps(da)
+    1
+    >>> block_steps(da.chunk(time=16))
+    16
+    >>> block_steps(da.chunk(time=16), max_bytes=40_000)  # 4000 bytes a step
+    8
+
+    """
+    axis = da.get_axis_num(time)
+    if da.chunks is not None:
+        chunk = int(da.chunks[axis][0])
+    else:
+        chunk = int(da.encoding.get("preferred_chunks", {}).get(time, 1))
+    frame = max(da.dtype.itemsize * da.size // max(da.sizes[time], 1), 1)
+    limit = max(1, max_bytes // frame)
+    return max(d for d in range(1, chunk + 1) if chunk % d == 0 and d <= limit)
+
+
+def time_blocks(
+    da: Any, time: str = "time", steps: int | None = None
+) -> Iterator[np.ndarray]:
+    """Yield the values of ``da`` in blocks of ``steps`` time steps.
+
+    ``steps`` defaults to :func:`block_steps`. The time dimension must come
+    first; ``block[i]`` is then the contiguous frame of step ``i``.
+
+    Examples
+    --------
+    >>> import numpy as np, xarray as xr
+    >>> da = xr.DataArray(np.arange(10.0).reshape(5, 2), dims=("time", "cell"))
+    >>> [b.shape for b in time_blocks(da, steps=2)]
+    [(2, 2), (2, 2), (1, 2)]
+
+    """
+    if da.dims[0] != time:
+        raise ValueError(f"{time!r} must be the first dimension, not {da.dims}")
+    n = da.sizes[time]
+    steps = steps or block_steps(da, time)
+    for start in range(0, n, steps):
+        yield np.ascontiguousarray(da.isel({time: slice(start, start + steps)}).values)
 
 
 class RegularTracker:

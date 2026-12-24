@@ -176,6 +176,7 @@ class TintAccessor:
         legacy: bool = False,
         leave_bar: bool = False,
         merge_split: bool | float = False,
+        read_steps: int | None = None,
         **params: Any,
     ) -> pd.DataFrame:
         """Track a variable and return the tracks.
@@ -195,6 +196,10 @@ class TintAccessor:
             Find merges and splits of tracks: ``True`` or the minimum overlap
             fraction (``True`` means 0.25). Adds the columns ``split_from``
             and ``merged_into``.
+        read_steps:
+            Time steps read at once on HEALPix (default: the time chunks of
+            the store, at most 256 MiB, see :func:`tintx.core.block_steps`).
+            The next block is read while the current one is tracked.
         **params:
             Tuning parameters, see :mod:`tintx.config` (lengths in metres,
             ``min_size`` in km²). On HEALPix: ``field_thresh``,
@@ -261,7 +266,7 @@ class TintAccessor:
             return run.tracks
         if legacy:
             raise ValueError("legacy=True is only for regular grids")
-        from .core import HealpixTracker, prefetch
+        from .core import HealpixTracker, prefetch, time_blocks
 
         depth, cells, dim = grid
         da = ds[var]
@@ -278,14 +283,10 @@ class TintAccessor:
             merge_split=merge_split,
             **params,
         )
-        times = da[time].values
-
-        def frames() -> Any:
-            for i in range(da.sizes[time]):
-                yield np.asarray(da.isel({time: i}).values)
-
-        for t, frame in zip(times, prefetch(frames()), strict=True):
-            tracker.push(frame, t)
+        times = iter(da[time].values)
+        for block in prefetch(time_blocks(da, time, read_steps)):
+            for frame in block:
+                tracker.push(frame, next(times))
         return tracker.finish()
 
 

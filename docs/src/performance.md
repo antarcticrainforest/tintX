@@ -38,10 +38,17 @@ smooths in the spectrum.
 | case | cells | steps | time | memory | tracks |
 |---|---|---|---|---|---|
 | CMORPH, level 10, global | 12.6 million | 48 | 8.8 s | 370 MiB | 10 042 |
+| the same, read from a Zarr store on S3 | 12.6 million | 48 | 9.0 s | 1.7 GiB (whole process) | 10 042 |
 
 Detection takes 5.1 s of it (100 ms per frame), the isolation test 0.7 s,
 matching 0.3 s. The isolation test grows the regions above `iso_thresh` from
 the objects, so it never visits most of the sphere.
+
+From S3 (`ds.tint.track` on the store, chunks of 16 steps x 4^8 cells),
+reading and tracking overlap: blocks of 4 steps take 9.0 s for the day
+(1.7 GiB peak for the whole Python process), blocks of 8 steps 8.9 s
+(2.1 GiB), 16 steps 9.6 s (2.7 GiB), 2 steps 13.4 s (1.4 GiB), and one step
+at a time 20 s (1.3 GiB). The default picks 4 steps here.
 
 ## What makes it fast
 
