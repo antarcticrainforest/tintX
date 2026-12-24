@@ -106,7 +106,11 @@ impl Objects {
             .into_par_iter()
             .map(|i| shape(grid, &cells[offsets[i]..offsets[i + 1]]))
             .collect();
-        Self { cells, offsets, shapes }
+        Self {
+            cells,
+            offsets,
+            shapes,
+        }
     }
 
     /// Number of objects.
@@ -129,11 +133,13 @@ impl Objects {
 }
 
 /// Median of a sorted list of integers, like `np.median`.
+#[allow(clippy::manual_midpoint)]
 fn median_sorted(sorted: &[usize]) -> f64 {
     let n = sorted.len();
     if n % 2 == 1 {
         sorted[n / 2] as f64
     } else {
+        // rounds like numpy's median of an even count (not midpoint())
         (sorted[n / 2 - 1] as f64 + sorted[n / 2] as f64) / 2.0
     }
 }

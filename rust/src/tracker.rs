@@ -5,14 +5,16 @@
 //! frame decides which track an object continues.
 
 use crate::grid::RegularGrid;
-use crate::isolation::{IsolationParams, isolated};
+use crate::isolation::{IsolationParams, MASKED_FILL, isolated};
 use crate::label::{Labels, label};
+use crate::numeric::round_to;
 use crate::objects::Objects;
 use crate::phase::{FftCache, PeakConvention, Smoothing, Spectrum};
 use crate::polygon::{Outline, outlines};
 use crate::sample::{Sample, nan_max_mean};
+use crate::spacing::Spacing;
 use crate::tint::{Frame, Params, ShiftRecord, Step, disparities, match_pairs};
-use crate::numeric::round_to;
+use rayon::prelude::*;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -134,6 +136,21 @@ impl Timings {
     }
 }
 
+/// How lengths are measured and which conventions are used.
+///
+/// [`Mode::Fixed`] is the corrected algorithm: lengths in metres from the
+/// cell sizes, `min_size` in km², true phase correlation shifts, missing
+/// values ignored by the isolation test. [`Mode::Legacy`] reproduces the
+/// Python version of tintX exactly, including its errors (see the crate
+/// documentation).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mode {
+    /// The conventions of the Python version.
+    Legacy,
+    /// The corrected algorithm with the given cell sizes.
+    Fixed(Spacing),
+}
+
 /// Options of the tracker that are not tuning parameters.
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
@@ -155,12 +172,15 @@ impl Default for Options {
 ///
 /// ```
 /// use tintx_core::grid::RegularGrid;
+/// use tintx_core::spacing::Spacing;
 /// use tintx_core::tint::Params;
-/// use tintx_core::tracker::{Options, Tracker};
+/// use tintx_core::tracker::{Mode, Options, Tracker};
 ///
+/// // 40 x 40 cells of 1 km
 /// let grid = RegularGrid::new(40, 40);
-/// let params = Params { field_thresh: 0.5, min_size: 2.0, ..Params::default() };
-/// let mut tracker = Tracker::<f32>::new(grid, 1, params, Options::default());
+/// let mode = Mode::Fixed(Spacing::uniform(40, 1000.0, 1000.0).unwrap());
+/// let params = Params { field_thresh: 0.5, min_size: 2.0, ..Params::metric() };
+/// let mut tracker = Tracker::<f32>::new(grid, 1, params, Options::default(), mode);
 /// for step in 0..4 {
 ///     let mut frame = vec![0.0_f32; 40 * 40];
 ///     for r in 15..22 {
@@ -179,17 +199,19 @@ impl Default for Options {
 /// assert_eq!(table.area, vec![49; 4]);
 /// ```
 ///
-/// Two objects that appear and vanish get separate tracks:
+/// Two objects that appear and vanish get separate tracks. This one runs in
+/// the legacy mode (the results of the Python version):
 ///
 /// ```
 /// use tintx_core::grid::RegularGrid;
 /// use tintx_core::tint::Params;
-/// use tintx_core::tracker::{Options, Tracker};
+/// use tintx_core::tracker::{Mode, Options, Tracker};
 ///
 /// let grid = RegularGrid::new(20, 20);
 /// let params = Params { field_thresh: 0.5, min_size: 1.0, ..Params::default() };
 /// let options = Options { outlines: false };
-/// let mut tracker = Tracker::<f64>::new(grid, 1, params, options);
+/// let mut tracker = Tracker::<f64>::new(grid, 1, params, options, Mode::Legacy);
+/// assert!(tracker.legacy());
 /// let blob = |r0: usize, c0: usize| {
 ///     let mut f = vec![0.0; 400];
 ///     for r in r0..r0 + 3 {
@@ -212,6 +234,8 @@ pub struct Tracker<T: Sample> {
     levels: usize,
     params: Params,
     options: Options,
+    legacy: bool,
+    spacing: Spacing,
     fft: FftCache,
     /// Last frame seen, not yet written.
     pending: Option<FrameState<T>>,
@@ -230,13 +254,30 @@ pub struct Tracker<T: Sample> {
 
 impl<T: Sample> Tracker<T> {
     /// A tracker for frames of `levels` fields on `grid`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the spacing of [`Mode::Fixed`] has not one value per row.
     #[must_use]
-    pub fn new(grid: RegularGrid, levels: usize, params: Params, options: Options) -> Self {
+    pub fn new(
+        grid: RegularGrid,
+        levels: usize,
+        params: Params,
+        options: Options,
+        mode: Mode,
+    ) -> Self {
+        let (legacy, spacing) = match mode {
+            Mode::Legacy => (true, Spacing::legacy(&grid)),
+            Mode::Fixed(s) => (false, s),
+        };
+        assert_eq!(spacing.rows(), grid.rows, "spacing needs one value per row");
         Self {
             grid,
             levels: levels.max(1),
             params,
             options,
+            legacy,
+            spacing,
             fft: FftCache::default(),
             pending: None,
             pending_spectrum: None,
@@ -256,6 +297,17 @@ impl<T: Sample> Tracker<T> {
     #[must_use]
     pub fn params(&self) -> &Params {
         &self.params
+    }
+
+    /// `true` in the legacy mode.
+    #[must_use]
+    pub fn legacy(&self) -> bool {
+        self.legacy
+    }
+
+    /// Area of a cell in km².
+    fn cell_area(&self, cell: usize) -> f64 {
+        self.spacing.at(cell / self.grid.cols).area_km2()
     }
 
     /// The rows written so far.
@@ -292,6 +344,8 @@ impl<T: Sample> Tracker<T> {
         let thresh = self.params.field_thresh;
         // missing values count as 0, like `data.filled(0)` in Python
         let mask: Vec<bool> = (0..n)
+            .into_par_iter()
+            .with_min_len(1 << 14)
             .map(|c| {
                 (0..self.levels).any(|l| {
                     let v = data[l * n + c];
@@ -300,12 +354,12 @@ impl<T: Sample> Tracker<T> {
                 })
             })
             .collect();
-        label(&self.grid, &mask).without_small(self.params.min_size)
-    }
-
-    fn level0(&self, data: &[T]) -> Vec<f64> {
-        let n = self.grid.rows * self.grid.cols;
-        data[..n].iter().map(|v| if v.is_missing() { 0.0 } else { v.to_f64() }).collect()
+        let labels = label(&self.grid, &mask);
+        if self.legacy {
+            labels.without_small(self.params.min_size)
+        } else {
+            labels.without_small_by(|c| self.cell_area(c), self.params.min_size)
+        }
     }
 
     /// Add the next frame.
@@ -321,7 +375,10 @@ impl<T: Sample> Tracker<T> {
     pub fn push(&mut self, data: Vec<T>, time: f64) -> Result<(), TrackError> {
         let expected = self.levels * self.grid.rows * self.grid.cols;
         if data.len() != expected {
-            return Err(TrackError::FrameSize { expected, got: data.len() });
+            return Err(TrackError::FrameSize {
+                expected,
+                got: data.len(),
+            });
         }
         if let Some(prev) = &self.pending {
             if time <= prev.time {
@@ -335,7 +392,12 @@ impl<T: Sample> Tracker<T> {
         let labels = self.detect(&data);
         let objects = Objects::new(&self.grid, &labels);
         self.timings.detect += started.elapsed();
-        let frame2 = FrameState { data, time, labels, objects };
+        let frame2 = FrameState {
+            data,
+            time,
+            labels,
+            objects,
+        };
         if let Some(frame1) = self.pending.take() {
             self.scan += 1;
             let interval = frame2.time - frame1.time;
@@ -363,7 +425,12 @@ impl<T: Sample> Tracker<T> {
         }
     }
 
-    fn step(&mut self, frame1: &FrameState<T>, frame2: Option<&FrameState<T>>, spectrum1: Option<Spectrum>) {
+    fn step(
+        &mut self,
+        frame1: &FrameState<T>,
+        frame2: Option<&FrameState<T>>,
+        spectrum1: Option<Spectrum>,
+    ) {
         if frame1.labels.count == 0 {
             self.new_rain = true;
             self.current = None;
@@ -375,38 +442,57 @@ impl<T: Sample> Tracker<T> {
             Some(f2) if f2.labels.count > 0 => {
                 let started = Instant::now();
                 let (rows, cols) = (self.grid.rows, self.grid.cols);
+                let (smoothing, peak) = if self.legacy {
+                    (Smoothing::Reflect, PeakConvention::Legacy)
+                } else {
+                    (Smoothing::Spectral, PeakConvention::Exact)
+                };
                 let s1 = match spectrum1 {
                     Some(s) => s,
-                    None => self.fft.spectrum(&self.level0(&frame1.data), rows, cols),
+                    None => self.fft.spectrum_with(level0(&frame1.data), rows, cols),
                 };
-                let s2 = self.fft.spectrum(&self.level0(&f2.data), rows, cols);
+                let s2 = self.fft.spectrum_with(level0(&f2.data), rows, cols);
                 let global = self
                     .fft
-                    .shift(&s1, &s2, Smoothing::Reflect, PeakConvention::Legacy)
+                    .shift(&s1, &s2, smoothing, peak)
                     .unwrap_or([0.0, 0.0]);
                 // frame 2 is the first frame of the next pair
+                self.fft.recycle(s1);
                 self.pending_spectrum = Some(s2);
                 self.timings.global_shift += started.elapsed();
                 let started = Instant::now();
                 let ratio = self.interval_ratio;
                 let current = self.current.as_ref();
+                // position in the previous step of the object that became object i
+                let came_from = current.map(|c| inverse(&c.id2, n1));
                 let heads = |i: usize| -> Option<[f64; 2]> {
                     let cur = current?;
-                    let pos = cur.id2.iter().position(|&id| id as usize == i + 1)?;
+                    let pos = came_from.as_ref()?[i]?;
                     let h = cur.last_heads[pos]?;
                     let r = ratio.unwrap_or(f64::NAN);
                     Some([round_to(h[0] as f64 * r, 2), round_to(h[1] as f64 * r, 2)])
                 };
-                let step = Step { interval: self.interval.unwrap_or(f64::NAN), interval_ratio: ratio };
+                let step = Step {
+                    interval: self.interval.unwrap_or(f64::NAN),
+                    interval_ratio: ratio,
+                };
                 let (matrix, recs) = disparities(
-                    Frame { labels: &frame1.labels.labels, objects: &frame1.objects },
-                    Frame { labels: &f2.labels.labels, objects: &f2.objects },
+                    Frame {
+                        labels: &frame1.labels.labels,
+                        objects: &frame1.objects,
+                    },
+                    Frame {
+                        labels: &f2.labels.labels,
+                        objects: &f2.objects,
+                    },
                     &self.grid,
+                    &self.spacing,
                     global,
                     &heads,
                     step,
                     &self.params,
                     &self.fft,
+                    self.legacy,
                 );
                 for r in &recs {
                     if r.no_local_flow {
@@ -423,24 +509,22 @@ impl<T: Sample> Tracker<T> {
         };
         // uids: continue the tracks of objects matched in the previous step
         let mut cur = Current::default();
-        for obj in 1..=n1 as u32 {
-            let prev = if self.new_rain {
-                None
+        let came_from = match (&self.current, self.new_rain) {
+            (Some(c), false) => Some(inverse(&c.id2, n1)),
+            _ => None,
+        };
+        for obj in 0..n1 {
+            let prev = came_from.as_ref().and_then(|from| from[obj]).map(|p| {
+                let c = self.current.as_ref().expect("current exists");
+                (c.uid[p], c.obs_num[p])
+            });
+            if let Some((uid, obs)) = prev {
+                cur.uid.push(uid);
+                cur.obs_num.push(obs + 1);
             } else {
-                self.current
-                    .as_ref()
-                    .and_then(|c| c.id2.iter().position(|&id| id == obj).map(|p| (c.uid[p], c.obs_num[p])))
-            };
-            match prev {
-                Some((uid, obs)) => {
-                    cur.uid.push(uid);
-                    cur.obs_num.push(obs + 1);
-                }
-                None => {
-                    cur.uid.push(self.next_uid);
-                    self.next_uid += 1;
-                    cur.obs_num.push(0);
-                }
+                cur.uid.push(self.next_uid);
+                self.next_uid += 1;
+                cur.obs_num.push(0);
             }
         }
         self.new_rain = false;
@@ -458,19 +542,46 @@ impl<T: Sample> Tracker<T> {
             })
             .collect();
         cur.id2 = pairs;
-        self.write(frame1, &cur, records);
+        self.write(frame1, &cur, &records);
         self.current = Some(cur);
     }
 
-    fn write(&mut self, frame: &FrameState<T>, cur: &Current, records: Vec<ShiftRecord>) {
+    fn write(&mut self, frame: &FrameState<T>, cur: &Current, records: &[ShiftRecord]) {
         let n = self.grid.rows * self.grid.cols;
-        let iso_params = IsolationParams {
-            iso_thresh: self.params.iso_thresh,
-            iso_smooth: self.params.iso_smooth,
-            min_size: self.params.min_size / ((self.grid.rows as f64 / 1000.0) * (self.grid.cols as f64 / 1000.0)),
-        };
         let started = Instant::now();
-        let iso = isolated(&self.grid, &frame.data, self.levels, &frame.labels, &iso_params);
+        let iso = if self.legacy {
+            // Python: MIN_SIZE / prod(grid_size / 1000) cells, with the shape as grid size
+            let params = IsolationParams {
+                iso_thresh: self.params.iso_thresh,
+                iso_smooth: self.params.iso_smooth,
+                min_size: self.params.min_size
+                    / ((self.grid.rows as f64 / 1000.0) * (self.grid.cols as f64 / 1000.0)),
+                missing: MASKED_FILL,
+            };
+            isolated(
+                &self.grid,
+                &frame.data,
+                self.levels,
+                &frame.labels,
+                |_| 1.0,
+                &params,
+            )
+        } else {
+            let params = IsolationParams {
+                iso_thresh: self.params.iso_thresh,
+                iso_smooth: self.params.iso_smooth,
+                min_size: self.params.min_size,
+                missing: 0.0,
+            };
+            isolated(
+                &self.grid,
+                &frame.data,
+                self.levels,
+                &frame.labels,
+                |c| self.cell_area(c),
+                &params,
+            )
+        };
         self.timings.isolation += started.elapsed();
         let started = Instant::now();
         let t = &mut self.table;
@@ -499,17 +610,43 @@ impl<T: Sample> Tracker<T> {
             if self.options.outlines {
                 let label = i as u32 + 1;
                 let labels = &frame.labels.labels;
-                t.outlines.push(outlines(cells, &self.grid, |c| labels[c] == label));
+                t.outlines
+                    .push(outlines(cells, &self.grid, |c| labels[c] == label));
             }
-            t.shifts.push(records.get(i).copied().unwrap_or(ShiftRecord {
-                corrected: [f64::NAN; 2],
-                global: [f64::NAN; 2],
-                last_heads: None,
-                phase: [f64::NAN; 2],
-                case: u8::MAX,
-                no_local_flow: false,
-            }));
+            t.shifts
+                .push(records.get(i).copied().unwrap_or(ShiftRecord {
+                    corrected: [f64::NAN; 2],
+                    global: [f64::NAN; 2],
+                    last_heads: None,
+                    phase: [f64::NAN; 2],
+                    case: u8::MAX,
+                    no_local_flow: false,
+                }));
         }
         self.timings.write += started.elapsed();
+    }
+}
+
+/// For every object of the next frame (0-based), the position in `id2` of
+/// the object it continues (the first one, like `list.index` in Python).
+fn inverse(id2: &[u32], n_next: usize) -> Vec<Option<usize>> {
+    let mut from = vec![None; n_next];
+    for (pos, &id) in id2.iter().enumerate() {
+        if id != 0 && (id as usize) <= n_next && from[id as usize - 1].is_none() {
+            from[id as usize - 1] = Some(pos);
+        }
+    }
+    from
+}
+
+/// Level 0 of a frame with missing values as 0, like `data.filled(0)` in
+/// Python.
+fn level0<T: Sample>(data: &[T]) -> impl Fn(usize) -> f64 + Sync + '_ {
+    move |i| {
+        if data[i].is_missing() {
+            0.0
+        } else {
+            data[i].to_f64()
+        }
     }
 }

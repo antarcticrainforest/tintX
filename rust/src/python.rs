@@ -2,8 +2,9 @@
 
 use crate::grid::RegularGrid;
 use crate::sample::Sample;
+use crate::spacing::Spacing;
 use crate::tint::Params;
-use crate::tracker::{Options, TrackTable, Tracker};
+use crate::tracker::{Mode, Options, TrackTable, Tracker};
 use numpy::{PyArray1, PyArray2, PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -31,9 +32,9 @@ fn frame<T: Sample + numpy::Element>(
     cols: usize,
     levels: usize,
 ) -> PyResult<Vec<T>> {
-    let array: PyReadonlyArrayDyn<'_, T> = array.extract().map_err(|_| {
-        PyTypeError::new_err("frame must be a numpy array of the tracker's dtype")
-    })?;
+    let array: PyReadonlyArrayDyn<'_, T> = array
+        .extract()
+        .map_err(|_| PyTypeError::new_err("frame must be a numpy array of the tracker's dtype"))?;
     let shape = array.shape();
     let ok = match shape {
         [r, c] => levels == 1 && *r == rows && *c == cols,
@@ -51,7 +52,7 @@ fn frame<T: Sample + numpy::Element>(
     })
 }
 
-fn pairs<'py>(py: Python<'py>, values: impl Iterator<Item = [f64; 2]>) -> Bound<'py, PyArray2<f64>> {
+fn pairs(py: Python<'_>, values: impl Iterator<Item = [f64; 2]>) -> Bound<'_, PyArray2<f64>> {
     let rows: Vec<Vec<f64>> = values.map(|v| v.to_vec()).collect();
     if rows.is_empty() {
         return PyArray2::zeros(py, [0, 2], false);
@@ -76,8 +77,20 @@ fn table_dict<'py>(py: Python<'py>, t: TrackTable) -> PyResult<Bound<'py, PyDict
     d.set_item("corrected", pairs(py, t.shifts.iter().map(|s| s.corrected)))?;
     d.set_item("global", pairs(py, t.shifts.iter().map(|s| s.global)))?;
     d.set_item("phase", pairs(py, t.shifts.iter().map(|s| s.phase)))?;
-    d.set_item("last_heads", pairs(py, t.shifts.iter().map(|s| s.last_heads.unwrap_or([f64::NAN; 2]))))?;
-    let case: Vec<i8> = t.shifts.iter().map(|s| if s.case == u8::MAX { -1 } else { s.case as i8 }).collect();
+    d.set_item(
+        "last_heads",
+        pairs(
+            py,
+            t.shifts
+                .iter()
+                .map(|s| s.last_heads.unwrap_or([f64::NAN; 2])),
+        ),
+    )?;
+    let case: Vec<i8> = t
+        .shifts
+        .iter()
+        .map(|s| if s.case == u8::MAX { -1 } else { s.case as i8 })
+        .collect();
     d.set_item("case", PyArray1::from_vec(py, case))?;
     let no_flow: Vec<bool> = t.shifts.iter().map(|s| s.no_local_flow).collect();
     d.set_item("no_local_flow", PyArray1::from_vec(py, no_flow))?;
@@ -102,53 +115,115 @@ fn table_dict<'py>(py: Python<'py>, t: TrackTable) -> PyResult<Bound<'py, PyDict
     Ok(d)
 }
 
+/// Cell sizes per row from a number or a 1-D array.
+fn per_row(value: &Bound<'_, PyAny>, rows: usize, name: &str) -> PyResult<Vec<f64>> {
+    if let Ok(v) = value.extract::<f64>() {
+        return Ok(vec![v; rows]);
+    }
+    let array: numpy::PyReadonlyArray1<'_, f64> = value.extract().map_err(|_| {
+        PyTypeError::new_err(format!("{name} must be a number or a 1-D float64 array"))
+    })?;
+    let v = array.as_array().to_vec();
+    if v.len() != rows {
+        return Err(PyValueError::new_err(format!(
+            "{name} has {} values, expected one per row ({rows})",
+            v.len()
+        )));
+    }
+    Ok(v)
+}
+
 #[pymethods]
 impl RegularTracker {
     #[new]
     #[pyo3(signature = (
-        rows, cols, *, levels = 1, dtype = "float32", outlines = true,
-        field_thresh = 32.0, iso_thresh = 4.0, iso_smooth = 4.0, min_size = 8.0,
-        search_margin = 250.0, flow_margin = 750.0, max_disparity = 999.0,
-        max_flow_mag = 50.0, max_shift_disp = 15.0, gs_alt = 1500.0,
+        rows, cols, *, dy = None, dx = None, legacy = false, levels = 1, dtype = "float32",
+        outlines = true, field_thresh = None, iso_thresh = None, iso_smooth = None,
+        min_size = None, search_margin = None, flow_margin = None, max_disparity = None,
+        max_flow_mag = None, max_shift_disp = None, gs_alt = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         rows: usize,
         cols: usize,
+        dy: Option<&Bound<'_, PyAny>>,
+        dx: Option<&Bound<'_, PyAny>>,
+        legacy: bool,
         levels: usize,
         dtype: &str,
         outlines: bool,
-        field_thresh: f64,
-        iso_thresh: f64,
-        iso_smooth: f64,
-        min_size: f64,
-        search_margin: f64,
-        flow_margin: f64,
-        max_disparity: f64,
-        max_flow_mag: f64,
-        max_shift_disp: f64,
-        gs_alt: f64,
+        field_thresh: Option<f64>,
+        iso_thresh: Option<f64>,
+        iso_smooth: Option<f64>,
+        min_size: Option<f64>,
+        search_margin: Option<f64>,
+        flow_margin: Option<f64>,
+        max_disparity: Option<f64>,
+        max_flow_mag: Option<f64>,
+        max_shift_disp: Option<f64>,
+        gs_alt: Option<f64>,
     ) -> PyResult<Self> {
+        let d = if legacy {
+            Params::default()
+        } else {
+            Params::metric()
+        };
         let params = Params {
-            field_thresh,
-            iso_thresh,
-            iso_smooth,
-            min_size,
-            search_margin,
-            flow_margin,
-            max_disparity,
-            max_flow_mag,
-            max_shift_disp,
-            gs_alt,
+            field_thresh: field_thresh.unwrap_or(d.field_thresh),
+            iso_thresh: iso_thresh.unwrap_or(d.iso_thresh),
+            iso_smooth: iso_smooth.unwrap_or(d.iso_smooth),
+            min_size: min_size.unwrap_or(d.min_size),
+            search_margin: search_margin.unwrap_or(d.search_margin),
+            flow_margin: flow_margin.unwrap_or(d.flow_margin),
+            max_disparity: max_disparity.unwrap_or(d.max_disparity),
+            max_flow_mag: max_flow_mag.unwrap_or(d.max_flow_mag),
+            max_shift_disp: max_shift_disp.unwrap_or(d.max_shift_disp),
+            gs_alt: gs_alt.unwrap_or(d.gs_alt),
+        };
+        let mode = match (legacy, dy, dx) {
+            (true, None, None) => Mode::Legacy,
+            (true, _, _) => {
+                return Err(PyValueError::new_err(
+                    "dy and dx are not used with legacy=True",
+                ));
+            }
+            (false, Some(dy), Some(dx)) => {
+                let spacing = Spacing::per_row(per_row(dy, rows, "dy")?, per_row(dx, rows, "dx")?)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+                Mode::Fixed(spacing)
+            }
+            (false, _, _) => {
+                return Err(PyValueError::new_err(
+                    "dy and dx (cell sizes in metres) are needed, or legacy=True for the old tintX results",
+                ));
+            }
         };
         let grid = RegularGrid::new(rows, cols);
         let options = Options { outlines };
         let inner = match dtype {
-            "float32" | "f4" => Inner::F32(Tracker::new(grid, levels, params, options)),
-            "float64" | "f8" => Inner::F64(Tracker::new(grid, levels, params, options)),
-            other => return Err(PyValueError::new_err(format!("dtype must be float32 or float64, not {other}"))),
+            "float32" | "f4" => Inner::F32(Tracker::new(grid, levels, params, options, mode)),
+            "float64" | "f8" => Inner::F64(Tracker::new(grid, levels, params, options, mode)),
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "dtype must be float32 or float64, not {other}"
+                )));
+            }
         };
-        Ok(Self { inner, rows, cols, levels: levels.max(1) })
+        Ok(Self {
+            inner,
+            rows,
+            cols,
+            levels: levels.max(1),
+        })
+    }
+
+    /// ``True`` if the tracker reproduces the Python tintX.
+    #[getter]
+    fn legacy(&self) -> bool {
+        match &self.inner {
+            Inner::F32(t) => t.legacy(),
+            Inner::F64(t) => t.legacy(),
+        }
     }
 
     /// Add the next frame (array of shape (levels, rows, cols) or (rows, cols)).

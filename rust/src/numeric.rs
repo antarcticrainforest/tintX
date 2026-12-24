@@ -6,6 +6,8 @@
 //! same tracks as the Python version, sums, roundings and the Gaussian filter
 //! follow the order of operations of numpy and scipy.
 
+use rayon::prelude::*;
+
 /// Sum of a slice in the order used by numpy (`np.sum` of a 1-D array).
 ///
 /// numpy uses pairwise summation with blocks of eight partial sums, in the
@@ -142,7 +144,11 @@ fn reflect(i: isize, n: usize) -> usize {
     let n = n as isize;
     let period = 2 * n;
     let m = i.rem_euclid(period);
-    if m < n { m as usize } else { (period - 1 - m) as usize }
+    if m < n {
+        m as usize
+    } else {
+        (period - 1 - m) as usize
+    }
 }
 
 /// Correlate one line with a symmetric kernel like scipy's `correlate1d`.
@@ -195,8 +201,11 @@ fn correlate_line(line: &[f64], kernel: &[f64], out: &mut [f64], ext: &mut Vec<f
 /// Panics if `field.len() != rows * cols`.
 #[must_use]
 pub fn gaussian_filter_2d(field: &[f64], rows: usize, cols: usize, sigma: f64) -> Vec<f64> {
-    use rayon::prelude::*;
-    assert_eq!(field.len(), rows * cols, "field does not have rows * cols values");
+    assert_eq!(
+        field.len(),
+        rows * cols,
+        "field does not have rows * cols values"
+    );
     let kernel = gaussian_kernel(sigma);
     // axis 0: transpose so that each column is contiguous
     let mut columns = vec![0.0; rows * cols];
@@ -209,7 +218,9 @@ pub fn gaussian_filter_2d(field: &[f64], rows: usize, cols: usize, sigma: f64) -
     smooth_cols
         .par_chunks_mut(rows.max(1))
         .zip(columns.par_chunks(rows.max(1)))
-        .for_each_init(Vec::new, |ext, (out, line)| correlate_line(line, &kernel, out, ext));
+        .for_each_init(Vec::new, |ext, (out, line)| {
+            correlate_line(line, &kernel, out, ext);
+        });
     let mut back = vec![0.0; rows * cols];
     for c in 0..cols {
         for r in 0..rows {
@@ -220,7 +231,9 @@ pub fn gaussian_filter_2d(field: &[f64], rows: usize, cols: usize, sigma: f64) -
     let mut out = vec![0.0; rows * cols];
     out.par_chunks_mut(cols.max(1))
         .zip(back.par_chunks(cols.max(1)))
-        .for_each_init(Vec::new, |ext, (o, line)| correlate_line(line, &kernel, o, ext));
+        .for_each_init(Vec::new, |ext, (o, line)| {
+            correlate_line(line, &kernel, o, ext);
+        });
     out
 }
 
@@ -263,7 +276,10 @@ pub fn gaussian_filter_window(
     c0: usize,
     c1: usize,
 ) -> Vec<f64> {
-    assert!(r0 <= r1 && r1 < rows && c0 <= c1 && c1 < cols, "window outside the grid");
+    assert!(
+        r0 <= r1 && r1 < rows && c0 <= c1 && c1 < cols,
+        "window outside the grid"
+    );
     let kernel = gaussian_kernel(sigma);
     let radius = kernel.len() / 2;
     let centre = kernel[radius];
@@ -278,7 +294,9 @@ pub fn gaussian_filter_window(
     };
     // columns that the second pass reads
     let mut needed: Vec<usize> = (c0..=c1)
-        .flat_map(|c| (0..=2 * radius).map(move |j| reflect(c as isize + j as isize - radius as isize, cols)))
+        .flat_map(|c| {
+            (0..=2 * radius).map(move |j| reflect(c as isize + j as isize - radius as isize, cols))
+        })
         .collect();
     needed.sort_unstable();
     needed.dedup();
@@ -317,6 +335,21 @@ pub fn gaussian_filter_window(
 /// ```
 #[must_use]
 pub fn argmax(values: &[f64]) -> Option<usize> {
+    const CHUNK: usize = 1 << 16;
+    if values.len() <= 4 * CHUNK {
+        return argmax_serial(values);
+    }
+    // first maximum of every chunk, then the first of those (same result)
+    let firsts: Vec<(usize, f64)> = values
+        .par_chunks(CHUNK)
+        .enumerate()
+        .filter_map(|(k, chunk)| argmax_serial(chunk).map(|i| (k * CHUNK + i, chunk[i])))
+        .collect();
+    let candidates: Vec<f64> = firsts.iter().map(|&(_, v)| v).collect();
+    argmax_serial(&candidates).map(|k| firsts[k].0)
+}
+
+fn argmax_serial(values: &[f64]) -> Option<usize> {
     let mut best: Option<(usize, f64)> = None;
     for (i, &v) in values.iter().enumerate() {
         match best {
@@ -335,6 +368,18 @@ pub fn argmax(values: &[f64]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_argmax_is_first_maximum() {
+        let mut v: Vec<f64> = (0..1_000_000).map(|i| f64::from(i % 1000)).collect();
+        assert_eq!(argmax(&v), argmax_serial(&v));
+        assert_eq!(argmax(&v), Some(999));
+        v[700_000] = 5000.0;
+        v[900_000] = 5000.0;
+        assert_eq!(argmax(&v), Some(700_000));
+        v[800_000] = f64::NAN;
+        assert_eq!(argmax(&v), Some(800_000));
+    }
 
     #[test]
     fn reflect_matches_scipy_pattern() {

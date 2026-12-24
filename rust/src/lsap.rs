@@ -52,6 +52,8 @@ fn augmenting_path(
                 path[j] = i;
                 shortest[j] = r;
             }
+            // exact ties as in scipy: the free column wins
+            #[allow(clippy::float_cmp)]
             if shortest[j] < lowest || (shortest[j] == lowest && row4col[j] == usize::MAX) {
                 lowest = shortest[j];
                 index = it;
@@ -111,7 +113,11 @@ fn augmenting_path(
 ///
 /// Panics if `cost.len() != rows * cols`.
 pub fn assign(cost: &[f64], rows: usize, cols: usize) -> Result<Vec<Option<usize>>, AssignError> {
-    assert_eq!(cost.len(), rows * cols, "cost must have rows * cols entries");
+    assert_eq!(
+        cost.len(),
+        rows * cols,
+        "cost must have rows * cols entries"
+    );
     if rows == 0 || cols == 0 {
         return Ok(vec![None; rows]);
     }
@@ -187,6 +193,7 @@ pub fn assign(cost: &[f64], rows: usize, cols: usize) -> Result<Vec<Option<usize
 }
 
 #[cfg(test)]
+#[allow(clippy::float_cmp)] // sums of the same integers are exact
 mod tests {
     use super::*;
     use proptest::prelude::*;
@@ -217,7 +224,10 @@ mod tests {
     #[test]
     fn infeasible() {
         let inf = f64::INFINITY;
-        assert_eq!(assign(&[inf, inf, inf, inf], 2, 2), Err(AssignError::Infeasible));
+        assert_eq!(
+            assign(&[inf, inf, inf, inf], 2, 2),
+            Err(AssignError::Infeasible)
+        );
     }
 
     proptest! {

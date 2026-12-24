@@ -16,18 +16,23 @@
 //! * [`lsap`]: optimal one-to-one assignment
 //! * [`isolation`]: isolated single-peak cells
 //! * [`polygon`]: object outlines
+//! * [`spacing`]: cell sizes in metres
 //! * [`tracker`]: the frame-by-frame driver and the track table
 //!
 //! # Example
 //!
 //! ```
 //! use tintx_core::grid::RegularGrid;
+//! use tintx_core::spacing::Spacing;
 //! use tintx_core::tint::Params;
-//! use tintx_core::tracker::{Options, Tracker};
+//! use tintx_core::tracker::{Mode, Options, Tracker};
 //!
+//! // 30 x 30 cells of 2 km
 //! let (rows, cols) = (30, 30);
-//! let params = Params { field_thresh: 1.0, min_size: 4.0, ..Params::default() };
-//! let mut tracker = Tracker::<f32>::new(RegularGrid::new(rows, cols), 1, params, Options::default());
+//! let mode = Mode::Fixed(Spacing::uniform(rows, 2000.0, 2000.0).unwrap());
+//! let params = Params { field_thresh: 1.0, min_size: 16.0, search_margin: 10_000.0, ..Params::metric() };
+//! let grid = RegularGrid::new(rows, cols);
+//! let mut tracker = Tracker::<f32>::new(grid, 1, params, Options::default(), mode);
 //!
 //! // a 5 x 5 cell moving one row down per frame
 //! for t in 0..3 {
@@ -56,6 +61,7 @@ pub mod objects;
 pub mod phase;
 pub mod polygon;
 pub mod sample;
+pub mod spacing;
 pub mod tint;
 pub mod tracker;
 

@@ -64,6 +64,10 @@ const STEP: [[i64; 2]; 4] = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 /// assert_eq!(shapes[0].holes.len(), 1);
 /// assert_eq!(shapes[0].holes[0].len(), 5); // a closed square
 /// ```
+///
+/// # Panics
+///
+/// Panics if a cell index is outside the grid.
 #[must_use]
 pub fn outlines(cells: &[u32], grid: &RegularGrid, inside: impl Fn(usize) -> bool) -> Vec<Outline> {
     let (rows, cols) = (grid.rows, grid.cols);
@@ -71,7 +75,8 @@ pub fn outlines(cells: &[u32], grid: &RegularGrid, inside: impl Fn(usize) -> boo
     let key = |x: i64, y: i64| y as u64 * width + x as u64;
     // outgoing edges per corner: (direction, used)
     let mut edges: HashMap<u64, Vec<(usize, bool)>> = HashMap::with_capacity(cells.len() * 2);
-    let mut add = |x: i64, y: i64, dir: usize| edges.entry(key(x, y)).or_default().push((dir, false));
+    let mut add =
+        |x: i64, y: i64, dir: usize| edges.entry(key(x, y)).or_default().push((dir, false));
     for &cell in cells {
         let cell = cell as usize;
         let (r, c) = ((cell / cols) as i64, (cell % cols) as i64);
@@ -96,17 +101,14 @@ pub fn outlines(cells: &[u32], grid: &RegularGrid, inside: impl Fn(usize) -> boo
     let mut starts: Vec<u64> = edges.keys().copied().collect();
     starts.sort_unstable();
     for start in starts {
-        loop {
-            let Some(first_dir) = edges
-                .get_mut(&start)
-                .and_then(|out| out.iter_mut().find(|e| !e.1))
-                .map(|e| {
-                    e.1 = true;
-                    e.0
-                })
-            else {
-                break;
-            };
+        while let Some(first_dir) = edges
+            .get_mut(&start)
+            .and_then(|out| out.iter_mut().find(|e| !e.1))
+            .map(|e| {
+                e.1 = true;
+                e.0
+            })
+        {
             let (sx, sy) = ((start % width) as i64, (start / width) as i64);
             let mut ring = vec![[sx as u32, sy as u32]];
             let (mut x, mut y, mut dir) = (sx, sy, first_dir);
@@ -146,7 +148,10 @@ pub fn outlines(cells: &[u32], grid: &RegularGrid, inside: impl Fn(usize) -> boo
     let (exteriors, holes): (Vec<_>, Vec<_>) = rings.into_iter().partition(|(_, a)| *a > 0);
     let mut result: Vec<Outline> = exteriors
         .into_iter()
-        .map(|(exterior, _)| Outline { exterior, holes: Vec::new() })
+        .map(|(exterior, _)| Outline {
+            exterior,
+            holes: Vec::new(),
+        })
         .collect();
     for (hole, _) in holes {
         let target = if result.len() == 1 {
@@ -184,7 +189,10 @@ mod tests {
     #[test]
     fn single_cell() {
         let shapes = outlines(&[0], &RegularGrid::new(1, 1), |c| c == 0);
-        assert_eq!(shapes[0].exterior, vec![[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]);
+        assert_eq!(
+            shapes[0].exterior,
+            vec![[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]
+        );
     }
 
     #[test]
@@ -194,12 +202,17 @@ mod tests {
         // X . X
         // X X X   (cell 3 touches cell 1 only at a corner)
         let cells = [1u32, 2, 3, 5, 6, 7, 8];
-        let shapes = outlines(&cells, &RegularGrid::new(3, 3), |c| cells.contains(&(c as u32)));
+        let shapes = outlines(&cells, &RegularGrid::new(3, 3), |c| {
+            cells.contains(&(c as u32))
+        });
         assert_eq!(shapes.len(), 1);
         // total area: exterior minus holes = 7 cells
         let area = |r: &[[u32; 2]]| {
             r.windows(2)
-                .map(|w| i64::from(w[0][0]) * i64::from(w[1][1]) - i64::from(w[1][0]) * i64::from(w[0][1]))
+                .map(|w| {
+                    i64::from(w[0][0]) * i64::from(w[1][1])
+                        - i64::from(w[1][0]) * i64::from(w[0][1])
+                })
                 .sum::<i64>()
                 .abs()
                 / 2

@@ -9,10 +9,11 @@ use crate::grid::RegularGrid;
 use crate::label::{Labels, label};
 use crate::numeric::{argmax, gaussian_filter_2d, gaussian_filter_window};
 use crate::sample::Sample;
+use rayon::prelude::*;
 
 /// Value of a cell whose levels are all missing, as numpy's masked `max`
 /// returns it (the default fill value of masked arrays).
-const MASKED_FILL: f64 = 1e20;
+pub const MASKED_FILL: f64 = 1e20;
 
 /// Parameters of the isolation test.
 #[derive(Debug, Clone, Copy)]
@@ -21,12 +22,17 @@ pub struct IsolationParams {
     pub iso_thresh: f64,
     /// Standard deviation (cells) of the smoothing before the peak search.
     pub iso_smooth: f64,
-    /// Minimum region size in cells.
+    /// Minimum region size, in the unit of the cell weights.
     pub min_size: f64,
+    /// Value used for cells whose levels are all missing when smoothing:
+    /// [`MASKED_FILL`] in the Python version, 0 otherwise.
+    pub missing: f64,
 }
 
 /// Isolation flag of every object of `objects` (index `i` is label `i + 1`).
 ///
+/// `weight(cell)` is the size of a cell for the minimum region size (1 to
+/// count cells, or the cell area in km²).
 /// `data` holds `levels` fields of the grid one after another (level 0
 /// first); NaN marks missing values. Objects outside every region above
 /// `iso_thresh` are not isolated.
@@ -51,13 +57,13 @@ pub struct IsolationParams {
 /// let objects = label(&grid, &data.iter().map(|&v| v > 5.0).collect::<Vec<_>>());
 /// assert_eq!(objects.count, 2);
 ///
-/// let params = IsolationParams { iso_thresh: 1.0, iso_smooth: 0.5, min_size: 1.0 };
-/// assert_eq!(isolated(&grid, &data, 1, &objects, &params), vec![true, true]);
+/// let params = IsolationParams { iso_thresh: 1.0, iso_smooth: 0.5, min_size: 1.0, missing: 0.0 };
+/// assert_eq!(isolated(&grid, &data, 1, &objects, |_| 1.0, &params), vec![true, true]);
 ///
 /// for c in 12..15 {
 ///     data[c] = 2.0;   // below the object threshold, above iso_thresh
 /// }
-/// assert_eq!(isolated(&grid, &data, 1, &objects, &params), vec![false, false]);
+/// assert_eq!(isolated(&grid, &data, 1, &objects, |_| 1.0, &params), vec![false, false]);
 /// ```
 ///
 /// # Panics
@@ -69,6 +75,7 @@ pub fn isolated<T: Sample>(
     data: &[T],
     levels: usize,
     objects: &Labels,
+    weight: impl Fn(usize) -> f64 + Sync,
     params: &IsolationParams,
 ) -> Vec<bool> {
     let n = grid.rows * grid.cols;
@@ -78,9 +85,15 @@ pub fn isolated<T: Sample>(
         return result;
     }
     let above: Vec<bool> = (0..n)
-        .map(|c| (0..levels).any(|l| !data[l * n + c].is_missing() && data[l * n + c].to_f64() > params.iso_thresh))
+        .into_par_iter()
+        .with_min_len(1 << 14)
+        .map(|c| {
+            (0..levels).any(|l| {
+                !data[l * n + c].is_missing() && data[l * n + c].to_f64() > params.iso_thresh
+            })
+        })
         .collect();
-    let regions = label(grid, &above).without_small(params.min_size);
+    let regions = label(grid, &above).without_small_by(weight, params.min_size);
     // cells of every region in raster order
     let mut region_cells: Vec<Vec<usize>> = vec![Vec::new(); regions.count as usize];
     for (cell, &r) in regions.labels.iter().enumerate() {
@@ -94,7 +107,7 @@ pub fn isolated<T: Sample>(
             .filter(|v| !v.is_missing())
             .map(Sample::to_f64)
             .reduce(f64::max)
-            .unwrap_or(MASKED_FILL)
+            .unwrap_or(params.missing)
     };
     // regions with exactly one object need the smoothed field
     let mut candidates: Vec<(usize, u32)> = Vec::new();
@@ -119,7 +132,12 @@ pub fn isolated<T: Sample>(
             c0 = c0.min(k);
             c1 = c1.max(k);
         }
-        (r0.saturating_sub(1), (r1 + 1).min(grid.rows - 1), c0.saturating_sub(1), (c1 + 1).min(grid.cols - 1))
+        (
+            r0.saturating_sub(1),
+            (r1 + 1).min(grid.rows - 1),
+            c0.saturating_sub(1),
+            (c1 + 1).min(grid.cols - 1),
+        )
     };
     let window_cells: usize = candidates
         .iter()
@@ -129,7 +147,11 @@ pub fn isolated<T: Sample>(
         })
         .sum();
     let full: Option<Vec<f64>> = (window_cells > n / 2).then(|| {
-        let proj: Vec<f64> = (0..n).map(max_proj).collect();
+        let proj: Vec<f64> = (0..n)
+            .into_par_iter()
+            .with_min_len(1 << 14)
+            .map(max_proj)
+            .collect();
         gaussian_filter_2d(&proj, grid.rows, grid.cols, params.iso_smooth)
     });
     // regions are visited in label order; later regions overwrite earlier
@@ -137,29 +159,32 @@ pub fn isolated<T: Sample>(
     let mut flags: Vec<Option<bool>> = vec![None; region_cells.len()];
     for &(k, _) in &candidates {
         let cells = &region_cells[k];
-        flags[k] = Some(match &full {
-            Some(f) => single_max(grid, |r, c| f[r * grid.cols + c], cells),
-            None => {
-                let (r0, r1, c0, c1) = window_of(cells);
-                let w = gaussian_filter_window(
-                    |r, c| max_proj(r * grid.cols + c),
-                    grid.rows,
-                    grid.cols,
-                    params.iso_smooth,
-                    r0,
-                    r1,
-                    c0,
-                    c1,
-                );
-                let width = c1 - c0 + 1;
-                single_max(grid, |r, c| w[(r - r0) * width + (c - c0)], cells)
-            }
+        flags[k] = Some(if let Some(f) = &full {
+            single_max(grid, |r, c| f[r * grid.cols + c], cells)
+        } else {
+            let (r0, r1, c0, c1) = window_of(cells);
+            let w = gaussian_filter_window(
+                |r, c| max_proj(r * grid.cols + c),
+                grid.rows,
+                grid.cols,
+                params.iso_smooth,
+                r0,
+                r1,
+                c0,
+                c1,
+            );
+            let width = c1 - c0 + 1;
+            single_max(grid, |r, c| w[(r - r0) * width + (c - c0)], cells)
         });
     }
     for (k, cells) in region_cells.iter().enumerate() {
         match flags[k] {
             Some(flag) => {
-                let object = cells.iter().map(|&c| objects.labels[c]).find(|&l| l != 0).expect("one object");
+                let object = cells
+                    .iter()
+                    .map(|&c| objects.labels[c])
+                    .find(|&l| l != 0)
+                    .expect("one object");
                 result[object as usize - 1] = flag;
             }
             None => {

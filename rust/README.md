@@ -7,12 +7,15 @@ used from Rust directly:
 
 ```rust
 use tintx_core::grid::RegularGrid;
+use tintx_core::spacing::Spacing;
 use tintx_core::tint::Params;
-use tintx_core::tracker::{Options, Tracker};
+use tintx_core::tracker::{Mode, Options, Tracker};
 
 let grid = RegularGrid::new(100, 100);
-let params = Params { field_thresh: 1.0, ..Params::default() };
-let mut tracker = Tracker::<f32>::new(grid, 1, params, Options::default());
+// 1 km cells; Mode::Legacy reproduces the Python tintX exactly
+let mode = Mode::Fixed(Spacing::uniform(100, 1000.0, 1000.0).unwrap());
+let params = Params { field_thresh: 1.0, ..Params::metric() };
+let mut tracker = Tracker::<f32>::new(grid, 1, params, Options::default(), mode);
 // tracker.push(frame, time_in_seconds)?; ... tracker.finish();
 ```
 

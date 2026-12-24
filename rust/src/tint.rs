@@ -7,21 +7,24 @@
 //! change. The best one-to-one assignment of all objects then decides the
 //! matches.
 //!
-//! The quantities follow the Python version of tintX, including its use of
-//! the grid shape (number of rows and columns) where the documentation of
-//! the parameters speaks of metres.
+//! Lengths are converted to cells with a [`Spacing`]. The Python version
+//! of tintX used the grid shape (number of rows and columns) where its
+//! documentation speaks of metres; [`Spacing::legacy`] reproduces that,
+//! together with its phase correlation conventions (`legacy = true`).
 
 use crate::grid::RegularGrid;
 use crate::lsap::assign;
 use crate::numeric::round_to;
 use crate::objects::{ObjectShape, Objects};
-use crate::phase::FftCache;
+use crate::phase::{FftCache, PeakConvention, Smoothing};
+use crate::spacing::{Scale, Spacing};
 use rayon::prelude::*;
 
 /// Disparity of impossible matches.
 pub const LARGE_NUM: f64 = 1000.0;
 
-/// Tuning parameters of the tracking, with the defaults of tintX.
+/// Tuning parameters of the tracking; `default()` has the values of tintX
+/// (tuned to its legacy units), [`Params::metric`] those in true units.
 ///
 /// # Examples
 ///
@@ -43,20 +46,48 @@ pub struct Params {
     pub iso_thresh: f64,
     /// Smoothing (cells) before the peak search of the isolation test.
     pub iso_smooth: f64,
-    /// Minimum object size in cells.
+    /// Minimum object size in km² (in cells in the legacy mode).
     pub min_size: f64,
-    /// Half width of the search box around the predicted position.
+    /// Half width (m) of the search box around the predicted position.
     pub search_margin: f64,
-    /// Margin around an object for the phase correlation.
+    /// Margin (m) around an object for the phase correlation.
     pub flow_margin: f64,
     /// Matches with a larger disparity are rejected.
     pub max_disparity: f64,
-    /// Maximum speed of the global shift.
+    /// Maximum speed (m/s) of the global shift.
     pub max_flow_mag: f64,
-    /// Maximum speed difference of two shifts that agree.
+    /// Maximum speed difference (m/s) of two shifts that agree.
     pub max_shift_disp: f64,
     /// Altitude of the global shift (kept for compatibility, unused).
     pub gs_alt: f64,
+}
+
+impl Params {
+    /// Defaults in true units for [`Mode::Fixed`](crate::tracker::Mode):
+    /// the values of the original TINT (search box 4 km, flow margin 10 km,
+    /// `iso_thresh` 8, `iso_smooth` 3), meant for radar grids of about
+    /// 1 km. Coarser grids need larger margins: the search box must be at
+    /// least 5 cells wide.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tintx_core::tint::Params;
+    ///
+    /// let p = Params::metric();
+    /// assert_eq!((p.search_margin, p.flow_margin), (4000.0, 10_000.0));
+    /// assert_eq!(p.min_size, 8.0); // km²
+    /// ```
+    #[must_use]
+    pub fn metric() -> Self {
+        Self {
+            iso_thresh: 8.0,
+            iso_smooth: 3.0,
+            search_margin: 4000.0,
+            flow_margin: 10_000.0,
+            ..Self::default()
+        }
+    }
 }
 
 impl Default for Params {
@@ -73,23 +104,6 @@ impl Default for Params {
             max_shift_disp: 15.0,
             gs_alt: 1500.0,
         }
-    }
-}
-
-/// The scale factors of the Python version: the grid "size" is its shape.
-#[derive(Debug, Clone, Copy)]
-pub struct Scale {
-    /// Number of rows.
-    pub rows: f64,
-    /// Number of columns.
-    pub cols: f64,
-}
-
-impl Scale {
-    /// Scale of a grid.
-    #[must_use]
-    pub fn of(grid: &RegularGrid) -> Self {
-        Self { rows: grid.rows as f64, cols: grid.cols as f64 }
     }
 }
 
@@ -134,20 +148,23 @@ fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
 }
 
 fn shifts_disagree(s1: [f64; 2], s2: [f64; 2], scale: Scale, step: Step, p: &Params) -> bool {
-    let a = [s1[0] * scale.rows, s1[1] * scale.cols];
-    let b = [s2[0] * scale.rows, s2[1] * scale.cols];
+    let a = [s1[0] * scale.dy, s1[1] * scale.dx];
+    let b = [s2[0] * scale.dy, s2[1] * scale.dx];
     dist(a, b) / step.interval > p.max_shift_disp
 }
 
 /// Limit the global shift to `max_flow_mag`.
 fn clip_shift(shift: [f64; 2], scale: Scale, step: Step, p: &Params) -> [f64; 2] {
-    let m = [shift[0] * scale.rows, shift[1] * scale.cols];
+    let m = [shift[0] * scale.dy, shift[1] * scale.dx];
     let mag = (m[0] * m[0] + m[1] * m[1]).sqrt();
     let velocity = mag / step.interval;
     if velocity > p.max_flow_mag {
         let unit = [m[0] / mag, m[1] / mag];
-        let clipped = [unit[0] * p.max_flow_mag * step.interval, unit[1] * p.max_flow_mag * step.interval];
-        [clipped[0] / scale.rows, clipped[1] / scale.cols]
+        let clipped = [
+            unit[0] * p.max_flow_mag * step.interval,
+            unit[1] * p.max_flow_mag * step.interval,
+        ];
+        [clipped[0] / scale.dy, clipped[1] / scale.dx]
     } else {
         shift
     }
@@ -161,7 +178,8 @@ fn correct_shift(
     step: Step,
     p: &Params,
 ) -> ([f64; 2], [f64; 2], u8) {
-    let global = clip_shift(global, scale, step, p);
+    // (a + b) / 2 rounds like numpy's mean of two values; midpoint() may not
+    #[allow(clippy::manual_midpoint)]
     let mean = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
     let (shift, case) = match last_heads {
         None => {
@@ -187,6 +205,7 @@ fn correct_shift(
 }
 
 /// Phase correlation of the area around an object.
+#[allow(clippy::too_many_arguments)]
 fn ambient_flow(
     shape: &ObjectShape,
     image1: &[u32],
@@ -195,9 +214,10 @@ fn ambient_flow(
     scale: Scale,
     p: &Params,
     fft: &FftCache,
+    legacy: bool,
 ) -> Option<[f64; 2]> {
-    let margin_r = p.flow_margin / scale.rows;
-    let margin_c = p.flow_margin / scale.cols;
+    let margin_r = p.flow_margin / scale.dy;
+    let margin_c = p.flow_margin / scale.dx;
     let lb_r = ((shape.center[0] - shape.radius - margin_r) as i64).max(0);
     let ub_r = ((shape.center[0] + shape.radius + margin_r) as i64).min(grid.rows as i64);
     let lb_c = ((shape.center[1] - shape.radius - margin_c) as i64).max(0);
@@ -214,10 +234,25 @@ fn ambient_flow(
     for r in lb_r as usize..end_r as usize {
         let start = r * grid.cols + lb_c as usize;
         let stop = r * grid.cols + end_c as usize;
-        r1.extend(image1[start..stop].iter().map(|&l| f64::from(u8::from(l != 0))));
-        r2.extend(image2[start..stop].iter().map(|&l| f64::from(u8::from(l != 0))));
+        r1.extend(
+            image1[start..stop]
+                .iter()
+                .map(|&l| f64::from(u8::from(l != 0))),
+        );
+        r2.extend(
+            image2[start..stop]
+                .iter()
+                .map(|&l| f64::from(u8::from(l != 0))),
+        );
     }
-    fft.flow_vector(&r1, &r2, rows, cols, false)
+    if legacy {
+        return fft.flow_vector(&r1, &r2, rows, cols, false);
+    }
+    if !r1.contains(&1.0) || !r2.contains(&1.0) {
+        return None;
+    }
+    let (s1, s2) = (fft.spectrum(&r1, rows, cols), fft.spectrum(&r2, rows, cols));
+    fft.shift(&s1, &s2, Smoothing::Spectral, PeakConvention::Exact)
 }
 
 fn size_change(size1: f64, size2: f64) -> f64 {
@@ -244,30 +279,44 @@ pub struct Frame<'a> {
 /// Returns the `n1 x max(n1, n2)` disparity matrix (stored as `f32` like the
 /// Python version) and the shift record of every object of `frame1`.
 /// `last_heads(i)` gives the last heading of object `i` of `frame1`.
+/// `global_shift` is clipped to `max_flow_mag` with the mean cell size;
+/// the lengths around an object use the cell size at its centre.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn disparities(
     frame1: Frame<'_>,
     frame2: Frame<'_>,
     grid: &RegularGrid,
+    spacing: &Spacing,
     global_shift: [f64; 2],
     last_heads: &(dyn Fn(usize) -> Option<[f64; 2]> + Sync),
     step: Step,
     p: &Params,
     fft: &FftCache,
+    legacy: bool,
 ) -> (Vec<f32>, Vec<ShiftRecord>) {
     let n1 = frame1.objects.len();
     let n2 = frame2.objects.len();
     let width = n1.max(n2);
-    let scale = Scale::of(grid);
+    let global = clip_shift(global_shift, spacing.mean(), step, p);
     let rows: Vec<(Vec<f32>, ShiftRecord)> = (0..n1)
         .into_par_iter()
         .map(|i| {
             let shape = &frame1.objects.shapes[i];
-            let flow = ambient_flow(shape, frame1.labels, frame2.labels, grid, scale, p, fft);
+            let scale = spacing.at_row(shape.center[0]);
+            let flow = ambient_flow(
+                shape,
+                frame1.labels,
+                frame2.labels,
+                grid,
+                scale,
+                p,
+                fft,
+                legacy,
+            );
             let local = flow.unwrap_or(global_shift);
             let heads = last_heads(i);
-            let (shift, global, case) = correct_shift(local, heads, global_shift, scale, step, p);
+            let (shift, global, case) = correct_shift(local, heads, global, scale, step, p);
             let record = ShiftRecord {
                 corrected: shift,
                 global,
@@ -279,8 +328,8 @@ pub fn disparities(
             let mut row = vec![LARGE_NUM as f32; width];
             // search box around the predicted centre
             let pred = [shape.center[0] + shift[0], shape.center[1] + shift[1]];
-            let rr = p.search_margin / scale.rows;
-            let rc = p.search_margin / scale.cols;
+            let rr = p.search_margin / scale.dy;
+            let rc = p.search_margin / scale.dx;
             let x1 = ((pred[0] - rr) as i64).max(0);
             let x2 = ((pred[0] + rr + 1.0) as i64).min(grid.rows as i64);
             let y1 = ((pred[1] - rc) as i64).max(0);
