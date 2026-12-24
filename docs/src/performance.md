@@ -11,25 +11,27 @@ tracking above the size of the loaded data.
 |---|---|---|---|---|---|
 | CPOL radar | 117 x 117 | 144 | 10.9 s | 0.6-0.8 s | 0.33 s |
 | CMORPH, docs example | 357 x 825 | 48 | 107 s | 2.0-2.6 s | 1.7 s |
-| CMORPH, global 8 km | 1649 x 4948 | 3 | 2754 s | 2.5 s | 1.2 s |
-| CMORPH, global 8 km | 1649 x 4948 | 48 | not run | 47 s | 18 s |
+| CMORPH, global 8 km | 1649 x 4948 | 3 | 2754 s | 1.8 s | 0.8-1.2 s |
+| CMORPH, global 8 km | 1649 x 4948 | 48 | not run | 36 s | 11-12 s |
 
-On the global grid the Rust core in legacy mode is about 1100 times faster
+On the global grid the Rust core in legacy mode is about 1500 times faster
 than the Python code.
 
 Memory: CPOL 4 MiB; the CMORPH example 50 MiB (legacy) and 32 MiB
 (default); three global frames 780 MiB (legacy) and 530 MiB (default), mostly FFT
-buffers of 65 MB each; the Python code 680 MiB.
-
-The global rows are from before the last optimisations (buffer pool, real
-FFTs, windowed isolation test), which cut 8 global frames from 4.9 s to 2.7 s.
+buffers of 65 MB each; the Python code 680 MiB. The memory figures were
+measured before the last two speed-ups (parallel isolation windows, noise
+floor), which do not add buffers of frame size.
 
 The legacy and default runs give different tracks (see
 [The algorithm](algorithm.md)), so their times are not for the same work.
 
-Where the time goes on the global grid (8 frames, default mode, 2.7 s in
-total): detection 0.46 s, global phase correlation 0.73 s, matching 0.14 s,
-isolation test 1.13 s, writing (centroids, outlines) 0.14 s.
+Where the time goes on the global grid (48 frames, default mode, 11.3 s in
+total): detection 2.2 s, global phase correlation 4.6 s, matching 0.9 s,
+isolation test 1.9 s, writing (centroids, outlines) 1.1 s. In legacy mode
+the global phase correlation takes 26 s: it smooths in space with a Gaussian
+of σ = 206 cells, to give the same peaks as the old code; the default mode
+smooths in the spectrum.
 
 ## HEALPix
 
@@ -50,7 +52,8 @@ the objects, so it never visits most of the sphere.
 - **Buffer pool.** Touching fresh 65 MB buffers costs more than the FFT
   itself (page faults); large buffers are reused.
 - **Windows instead of whole frames.** The isolation test smooths only a
-  window around each candidate object.
+  window around each candidate object, all windows in parallel (the test
+  on a global frame: 170 ms with serial windows, 40 ms now).
 - **Parallel labelling.** Union-find per block, merged at the block borders,
   deterministic for any number of threads.
 - **Sparse matching.** On HEALPix the assignment problem is split into the

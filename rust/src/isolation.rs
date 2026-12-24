@@ -156,12 +156,14 @@ pub fn isolated<T: Sample>(
     });
     // regions are visited in label order; later regions overwrite earlier
     // ones like in the Python version
-    let mut flags: Vec<Option<bool>> = vec![None; region_cells.len()];
-    for &(k, _) in &candidates {
-        let cells = &region_cells[k];
-        flags[k] = Some(if let Some(f) = &full {
-            single_max(grid, |r, c| f[r * grid.cols + c], cells)
-        } else {
+    let single: Vec<bool> = candidates
+        .par_iter()
+        .with_min_len(1)
+        .map(|&(k, _)| {
+            let cells = &region_cells[k];
+            if let Some(f) = &full {
+                return single_max(grid, |r, c| f[r * grid.cols + c], cells);
+            }
             let (r0, r1, c0, c1) = window_of(cells);
             let w = gaussian_filter_window(
                 |r, c| max_proj(r * grid.cols + c),
@@ -175,7 +177,11 @@ pub fn isolated<T: Sample>(
             );
             let width = c1 - c0 + 1;
             single_max(grid, |r, c| w[(r - r0) * width + (c - c0)], cells)
-        });
+        })
+        .collect();
+    let mut flags: Vec<Option<bool>> = vec![None; region_cells.len()];
+    for (&(k, _), flag) in candidates.iter().zip(single) {
+        flags[k] = Some(flag);
     }
     for (k, cells) in region_cells.iter().enumerate() {
         match flags[k] {
