@@ -21,6 +21,33 @@ from .helpers import convert_to_cftime
 from .tracks import Cell_tracks
 from .types import GridType
 
+#: Coordinates of the data: longitude and latitude in degrees.
+GEO = crs.PlateCarree()
+
+
+def central_longitude(lon: Any) -> float:
+    """Centre of a map that shows the longitudes ``lon``.
+
+    0 for data within -180..180, else the middle of the longitude range, so
+    that data on 0..360 (or any other range) are shown whole.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> central_longitude(np.array([-170.0, 10.0]))
+    0.0
+    >>> central_longitude(np.arange(0.5, 360, 1.0))
+    180.0
+    >>> central_longitude(np.array([100.0, 300.0]))
+    200.0
+
+    """
+    lon = np.asarray(lon, dtype=float)
+    lo, hi = float(np.nanmin(lon)), float(np.nanmax(lon))
+    if lo >= -180 and hi <= 180:
+        return 0.0
+    return float(np.round((lo + hi) / 2, 6))
+
 
 class Tracer:
     colors: ClassVar[list[str]] = [
@@ -58,7 +85,12 @@ class Tracer:
             self._check_uid(uid)
             tracer = group[["lon", "lat"]]
             if uid in self.current.index:
-                ax.plot(tracer.lon, tracer.lat, self.cell_color[uid])
+                ax.plot(
+                    tracer.lon,
+                    tracer.lat,
+                    self.cell_color[uid],
+                    transform=crs.Geodetic(),
+                )
 
 
 def _get_axes(
@@ -69,11 +101,13 @@ def _get_axes(
 ) -> GeoAxesSubplot:
     if ax is None:
         fig = plt.figure(figsize=(10, 8))
-        ax = fig.add_subplot(111, projection=crs.PlateCarree())
+        projection = crs.PlateCarree(central_longitude=central_longitude(X))
+        ax = fig.add_subplot(111, projection=projection)
     if not isinstance(ax, GeoAxesSubplot):
         raise TypeError("Ax should be a cartopy GeoAxesSubplot object")
-    ax.set_ylim(Y.min(), Y.max())
-    ax.set_xlim(X.min(), X.max())
+    lon, lat = np.asarray(X, dtype=float), np.asarray(Y, dtype=float)
+    extent = [np.nanmin(lon), np.nanmax(lon), np.nanmin(lat), np.nanmax(lat)]
+    ax.set_extent([float(e) for e in extent], crs=GEO)
     kwargs.setdefault("resolution", "10m")
     ax.coastlines(**kwargs)
     return ax
@@ -125,6 +159,7 @@ def full_domain(
         vmax=vmax,
         cmap=cmap,
         shading=shading,
+        transform=GEO,
     )
 
     ann: dict[str, mpl.text.Annotation] = {}
@@ -157,7 +192,8 @@ def full_domain(
                     continue
                 x = frame_tracks["lon"].iloc[ind]
                 y = frame_tracks["lat"].iloc[ind]
-                ann[uid] = new_ax.annotate(uid, (x, y), fontsize=20)
+                xy = new_ax.projection.transform_point(x, y, GEO)
+                ann[uid] = new_ax.annotate(uid, xy, fontsize=20)
 
     frames = enumerate(_gen_from_grids(nframes, grid, grids))
     animation = FuncAnimation(
@@ -243,21 +279,24 @@ def plot_traj(
         y1 = y[:, particle].values
         mean1 = val[:, particle].values.mean()
         if x1.shape[0] > int(mintrace) and mean1 >= thresh:
-            im = ax.plot(x1, y1, color=color, **_plot_style)
+            # geodetic lines: a track that crosses the edge of the map (e.g.
+            # 360 -> 0 degrees) is not drawn across the whole map
+            im = ax.plot(x1, y1, color=color, transform=crs.Geodetic(), **_plot_style)
             sc_color = im[0].get_color()
-            ax.scatter(x1[0], y1[0], marker="o", color=sc_color, s=[size])
-            ax.scatter(x1[-1], y1[-1], marker="*", color=sc_color, s=[size])
+            ax.scatter(
+                x1[0], y1[0], marker="o", color=sc_color, s=[size], transform=GEO
+            )
+            ax.scatter(
+                x1[-1], y1[-1], marker="*", color=sc_color, s=[size], transform=GEO
+            )
             if label:
+                mid = int(x1.size / 2)
+                cx, cy = proj.transform_point(x1[mid], y1[mid], GEO)
+                dx, dy = 0.0, 0.0
                 if len(x1) > 1:
-                    cx, cy = proj.transform_point(
-                        x1[int(x1.size / 2)], y1[int(y1.size / 2)], proj
-                    )
-                    dx, dy = proj.transform_point(
-                        ((x1[1] - x1[0]) / 8.0), ((y1[1] - y1[0]) / 8.0), proj
-                    )
-                else:
-                    cx, cy = proj.transform_point(x1[0], y1[0], proj)
-                    dx, dy = 0, 0
+                    nx, ny = proj.transform_point(x1[1], y1[1], GEO)
+                    px, py = proj.transform_point(x1[0], y1[0], GEO)
+                    dx, dy = (nx - px) / 8.0, (ny - py) / 8.0
                 ax.annotate(
                     str(particle),
                     xy=(cx, cy),
