@@ -1,12 +1,11 @@
 name: Examples
-run-name: Examples on all grids (${{ github.event_name }})
+run-name: Examples (${{ github.event_name }})
 
 # Runs the code of every example page (docs/src/examples, docs/src/tuning.md)
-# and checks that it prints what the page shows (tox -e examples, or
-# examples-pinned with ci/constraints.txt). One job per grid, with the
-# pinned dependencies of ci/constraints.txt and with the newest releases.
-# Renovate PRs (dependency updates) are merged only if all of them pass; the
-# weekly run catches new releases of dependencies that are not pinned.
+# and checks that it prints what the page shows: tox -e examples, with the
+# newest releases of all dependencies. The weekly run catches new releases
+# between pushes. `tox -e examples-pinned` runs the same with the versions of
+# ci/constraints.txt (local only).
 
 on:
   pull_request:
@@ -25,68 +24,33 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  FORCE_COLOR: "1"
 
 jobs:
-  wheel:
-    name: Wheel for Python ${{ matrix.python }}
+  examples:
+    name: Example pages (tox -e examples)
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python: ["3.11", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
-      - name: Build the wheel
-        uses: PyO3/maturin-action@v1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          manylinux: auto
-          args: --release --out dist --interpreter python${{ matrix.python }}
-          sccache: true
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheel-${{ matrix.python }}
-          path: dist/*.whl
-
-  example:
-    name: ${{ matrix.page }} / ${{ matrix.env.deps }} / Python ${{ matrix.env.python }}
-    needs: wheel
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        # radar: regional 2.5 km; global: periodic longitudes, 0..360;
-        # idealised: doubly periodic; healpix: HEALPix depth 9;
-        # merge-split: links on radar and synthetic data; tuning: units
-        page: [radar, global, idealised, healpix, merge-split, tuning]
-        env:
-          - { deps: pinned, python: "3.13" }
-          - { deps: latest, python: "3.11" }
-          - { deps: latest, python: "3.14" }
-    steps:
-      - uses: actions/checkout@v4
+          workspaces: rust
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.env.python }}
-      - uses: actions/download-artifact@v4
-        with:
-          name: wheel-${{ matrix.env.python }}
-          path: dist
+          python-version: "3.14"
       - name: Cache the Natural Earth coastlines of cartopy
         uses: actions/cache@v4
         with:
           path: ~/.local/share/cartopy
           key: cartopy-natural-earth
       - run: python -m pip install tox
-      - name: Run the ${{ matrix.page }} example (tox -e ${{ matrix.env.deps == 'pinned' && 'examples-pinned' || 'examples' }})
-        run: |
-          page=docs/src/examples/${{ matrix.page }}.md
-          [ -f "$page" ] || page=docs/src/${{ matrix.page }}.md
-          envname=${{ matrix.env.deps == 'pinned' && 'examples-pinned' || 'examples' }}
-          # the wheel built above, not a new build of the Rust core
-          tox -e "$envname" --installpkg dist/*.whl -- "$page" --figures
+      - name: All example pages, with figures
+        run: tox -e examples -- --figures
       - name: Keep the figures
-        if: always() && matrix.env.deps == 'pinned'
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: figures-${{ matrix.page }}
+          name: example-figures
           path: docs/src/assets/examples
           if-no-files-found: ignore

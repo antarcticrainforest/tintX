@@ -40,7 +40,8 @@ commands = [
 
 [env.types]
 description = "mypy, strict, no Any (see [tool.mypy] in pyproject.toml)"
-extras = ["tests"]
+base_python = ["3.13"]
+extras = ["types"]
 commands = [["mypy"]]
 
 [env.docs]

@@ -62,9 +62,9 @@ possible to tintX:
      | `tox -e 3.13` | tests and doc tests with coverage (also 3.11, 3.12, 3.14) |
      | `tox -e docs` | the Zensical documentation builds |
      | `tox -e examples` | the example pages print what they show (`-- page.md` for one) |
-     | `tox -e examples-pinned` | the same with the versions of `ci/constraints.txt` |
+     | `tox -e examples-pinned` | the same with the versions of `ci/constraints.txt` (local only, not in the CI) |
 
-     The CI runs the same tox environments.
+     The CI runs these tox environments, except `format` and `examples-pinned`.
 - [ ] Create a new pull request to the `main` branch of the
      [original repository](https://github.com/antarcticrainforest/tintX).
 ### Adding new Jupyter examples

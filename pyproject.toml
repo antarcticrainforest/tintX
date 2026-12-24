@@ -49,8 +49,6 @@ dependencies = [
 dev = ["maturin>=1.9", "pre-commit", "tox"]
 tests = [
     "healpix-geo",
-    "mypy",
-    "pandas-stubs",
     "pytest",
     "pytest-benchmark",
     "pytest-cov",
@@ -58,6 +56,13 @@ tests = [
     "pytest-xdist",
     "rasterio",
     "ruff",
+]
+# type checking only (tox -e types); the stub packages need Python >= 3.12
+types = [
+    "healpix-geo",
+    "mypy",
+    "pandas-stubs",
+    "rasterio",
     "scipy-stubs",
     "types-geopandas",
     "types-rasterio",
