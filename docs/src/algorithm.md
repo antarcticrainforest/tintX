@@ -58,6 +58,29 @@ tracks = ds.tint.track("pr", merge_split=True)
 children = tracks[tracks.split_from.notna()]
 ```
 
+## Periodic domains
+
+On a global longitude grid the last column touches the first; in idealised
+runs both axes can be periodic. With `periodic="x"`, `"y"` or `"xy"` (and by
+default `"x"` for longitudes that go once around the globe):
+
+* objects join across the edge (the labelling links the last column, or
+  row, to the first);
+* the shape of an object is computed on its cells *unwrapped* at the
+  largest gap between them, so an object on the edge has one centre, one
+  size and one bounding box; centres are moved back into the grid;
+* search boxes and phase-correlation windows wrap around instead of being
+  cut at the edge, distances and headings are taken the short way round;
+* the isolation test smooths with wrap-around boundaries;
+* merge/split overlap wraps the moved cells;
+* outlines are traced on the unwrapped cells, so the polygon of an object on
+  the edge goes beyond the last column (e.g. up to 365° E).
+
+Grids that are not periodic are unchanged: cut at the edges as before.
+`legacy=True` does not support periodic grids. See the
+[global](examples/global.md) and [idealised](examples/idealised.md)
+examples.
+
 ## Units and the `legacy` switch
 
 The Python versions of tintX had errors that change the results. They are

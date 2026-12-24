@@ -54,22 +54,31 @@ ds = xr.Dataset({"pr": (("time", "lat", "lon"), data)},
                 coords={"time": time, "lat": lat, "lon": lon})
 
 tracks = ds.tint.track("pr", field_thresh=1.0, min_size=100.0)
-print(tracks[["lon", "lat", "area"]])
+print(tracks[["lon", "lat", "area", "area_km2"]].round(1))
 ```
 
 ```text
-             lon  lat  area
+          lon  lat   area  area_km2
 scan uid
-0    0    1.4  0.0  100.0
-1    0    1.6  0.0  100.0
-2    0    1.8  0.0  100.0
-3    0    2.0  0.0  100.0
+0    0    1.4  0.0  100.0   12364.2
+1    0    1.6  0.0  100.0   12364.2
+2    0    1.8  0.0  100.0   12364.2
+3    0    2.0  0.0  100.0   12364.2
 ```
 
-`area` is in grid cells; `min_size` is in km². Continue with the
-[Quick start](quickstart.md).
+`area` is in grid cells, `area_km2` in km²; `min_size` is in km², or give it
+with a unit: `min_size="10 cells"`. Continue with the
+[Quick start](quickstart.md), the [examples](examples/index.md) and
+[Choosing the parameters](tuning.md).
 
-## Example notebooks
+## Examples
+
+Complete runs on different grids, with their real output:
+[radar](examples/radar.md), [global data across 0°](examples/global.md),
+[doubly periodic idealised runs](examples/idealised.md),
+[HEALPix](examples/healpix.md), [merging and splitting](examples/merge-split.md).
+
+The notebooks of tintX before the Rust core:
 
 - [Tracking data from files](https://github.com/antarcticrainforest/tintX/blob/main/docs/source/I_Tracking_data_from_files.ipynb)
 - [Tracking already loaded datasets](https://github.com/antarcticrainforest/tintX/blob/main/docs/source/II_Tracking_already_loaded_datasets.ipynb)

@@ -28,6 +28,11 @@ tracks = ds.tint.track(
 )
 ```
 
+Lengths, areas and speeds can carry a unit: `min_size="8 cells"`,
+`search_margin="10 km"`, `flow_margin="0.2 deg"`, `max_flow_mag="90 km/h"`
+(see [Choosing the parameters](tuning.md)). Global longitudes are periodic
+by default (`periodic=`, see the [global example](examples/global.md)).
+
 The coordinates are found by name if not given (`lon`, `longitude`, `x` and
 `lat`, `latitude`, `y`). A dataset on a HEALPix grid is tracked on the sphere,
 see [Tracking on HEALPix](healpix.md).
@@ -88,7 +93,7 @@ uids continue after the existing ones.
 | `time` | time of the step |
 | `grid_x`, `grid_y` | centroid in grid cells (column, row) |
 | `lon`, `lat` | coordinates of the cell nearest to the centroid |
-| `area` | size in grid cells |
+| `area`, `area_km2` | size in grid cells and in km² (`area_km2` is missing with `legacy=True`) |
 | `max`, `mean` | maximum and mean of the field in the object |
 | `isolated` | no other object above `iso_thresh` touches it and it has one maximum |
 | `geometry` | outline as a shapely polygon in the `x`/`y` coordinates |

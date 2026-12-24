@@ -10,6 +10,15 @@ copyright = "Copyright &copy; tintX contributors, BSD 3-Clause"
 nav = [
   { "Home" = "index.md" },
   { "Quick start" = "quickstart.md" },
+  { "Examples" = [
+    "examples/index.md",
+    { "Radar: storms over Darwin" = "examples/radar.md" },
+    { "Global data" = "examples/global.md" },
+    { "Idealised runs" = "examples/idealised.md" },
+    { "HEALPix" = "examples/healpix.md" },
+    { "Merging and splitting" = "examples/merge-split.md" },
+  ] },
+  { "Choosing the parameters" = "tuning.md" },
   { "Tracking on HEALPix" = "healpix.md" },
   { "The algorithm" = "algorithm.md" },
   { "Performance" = "performance.md" },
