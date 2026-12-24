@@ -162,7 +162,7 @@ impl RegularTracker {
     #[new]
     #[pyo3(signature = (
         rows, cols, *, dy = None, dx = None, legacy = false, levels = 1, dtype = "float32",
-        outlines = true, merge_split = None, field_thresh = None, iso_thresh = None,
+        outlines = true, merge_split = None, periodic = "", field_thresh = None, iso_thresh = None,
         iso_smooth = None, min_size = None, search_margin = None, flow_margin = None,
         max_disparity = None, max_flow_mag = None, max_shift_disp = None, gs_alt = None,
     ))]
@@ -177,6 +177,7 @@ impl RegularTracker {
         dtype: &str,
         outlines: bool,
         merge_split: Option<f64>,
+        periodic: &str,
         field_thresh: Option<f64>,
         iso_thresh: Option<f64>,
         iso_smooth: Option<f64>,
@@ -223,7 +224,23 @@ impl RegularTracker {
                 ));
             }
         };
-        let grid = RegularGrid::new(rows, cols);
+        let (wrap_rows, wrap_cols) = match periodic {
+            "" => (false, false),
+            "x" => (false, true),
+            "y" => (true, false),
+            "xy" | "yx" => (true, true),
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "periodic must be '', 'x', 'y' or 'xy', not {other:?}"
+                )));
+            }
+        };
+        if legacy && (wrap_rows || wrap_cols) {
+            return Err(PyValueError::new_err(
+                "periodic grids need the default mode, not legacy=True",
+            ));
+        }
+        let grid = RegularGrid::new(rows, cols).with_periodic(wrap_rows, wrap_cols);
         check_overlap(merge_split)?;
         let options = Options {
             outlines,

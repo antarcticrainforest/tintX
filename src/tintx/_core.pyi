@@ -18,6 +18,7 @@ class RegularTracker:
         dtype: str = "float32",
         outlines: bool = True,
         merge_split: float | None = None,
+        periodic: str = "",
         field_thresh: float | None = None,
         iso_thresh: float | None = None,
         iso_smooth: float | None = None,

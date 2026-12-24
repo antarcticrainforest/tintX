@@ -17,7 +17,7 @@
 //! If several objects qualify, the one with the largest overlap wins (ties
 //! to the smaller index).
 
-use crate::grid::RegularGrid;
+use crate::grid::{COLS, ROWS, RegularGrid};
 use rayon::prelude::*;
 
 /// Overlap of every object of the first frame (moved by its shift) with the
@@ -48,7 +48,7 @@ pub fn overlap_regular<'a>(
     shift: impl Fn(usize) -> [f64; 2] + Sync,
     labels2: &[u32],
 ) -> Vec<Vec<(u32, u32)>> {
-    let (rows, cols) = (grid.rows as i64, grid.cols as i64);
+    let cols = grid.cols as i64;
     let shifts: Vec<[i64; 2]> = (0..n1)
         .map(|i| shift(i).map(|d| d.round() as i64))
         .collect();
@@ -56,9 +56,10 @@ pub fn overlap_regular<'a>(
         n1,
         cells,
         |i, c| {
-            let r = i64::from(c) / cols + shifts[i][0];
-            let k = i64::from(c) % cols + shifts[i][1];
-            (r >= 0 && k >= 0 && r < rows && k < cols).then(|| (r * cols + k) as usize)
+            // moved off the grid: dropped, or wrapped on a periodic axis
+            let r = grid.wrap(ROWS, i64::from(c) / cols + shifts[i][0])?;
+            let k = grid.wrap(COLS, i64::from(c) % cols + shifts[i][1])?;
+            Some(r * grid.cols + k)
         },
         labels2,
     )

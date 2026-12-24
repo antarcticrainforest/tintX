@@ -285,6 +285,16 @@ def plot(
     ),
 )
 @click.option(
+    "--periodic",
+    type=click.Choice(["auto", "x", "y", "xy", "none"]),
+    default="auto",
+    show_default=True,
+    help=(
+        "Periodic axes: x for global longitudes (auto: x if the longitudes "
+        "go once around the globe), xy for doubly periodic domains."
+    ),
+)
+@click.option(
     "--legacy",
     is_flag=True,
     help="Reproduce tintX before the Rust core: lengths divided by the grid shape, "
@@ -301,6 +311,7 @@ def track(
     output: Path | None = None,
     legacy: bool = False,
     merge_split: float | None = None,
+    periodic: str = "auto",
     **parameters: float | None,
 ) -> None:
     """Apply the tintX tracking algorithm.
@@ -340,7 +351,10 @@ def track(
     outf = Path(".").absolute() / f"tintx_tracks_{variable}_{time_suffix}.hdf5"
     output = output or outf
     num_tracks = run_d.get_tracks(
-        legacy=legacy, merge_split=merge_split or False, **given
+        legacy=legacy,
+        merge_split=merge_split or False,
+        periodic=None if periodic == "auto" else periodic,
+        **given,
     )
     click.echo(f"Found and tracked {num_tracks} objects.")
     output.parent.mkdir(exist_ok=True, parents=True)

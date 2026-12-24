@@ -189,6 +189,49 @@ def prefetch(frames: Iterable[Any], depth: int = 1) -> Iterator[Any]:
             yield item
 
 
+def periodic_axes(lon: ArrayLike, geographic: bool = True) -> str:
+    """Return ``"x"`` if the longitudes go once around the globe, else ``""``.
+
+    ``lon`` are the longitudes of the columns (1-D) or of every cell (2-D,
+    rows by columns). The grid is periodic if the columns cover 360 degrees:
+    the first and the last column are then neighbours.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> periodic_axes(np.arange(0.5, 360, 1.0))       # global, 1 degree
+    'x'
+    >>> periodic_axes(np.arange(-180, 180, 0.25))     # global, -180..180
+    'x'
+    >>> periodic_axes(np.arange(100.0, 160.0, 0.5))   # a region
+    ''
+    >>> periodic_axes(np.arange(0.5, 360, 1.0), geographic=False)
+    ''
+
+    """
+    if not geographic:
+        return ""
+    lon = np.asarray(lon, dtype=float)
+    row = lon if lon.ndim == 1 else lon[lon.shape[0] // 2]
+    if row.size < 3:
+        return ""
+    step = abs(float(np.median(np.diff(row))))
+    span = abs(float(row[-1] - row[0])) + step
+    return "x" if step > 0 and abs(span - 360.0) < 0.5 * step else ""
+
+
+def _periodic(periodic: bool | str | None) -> str:
+    """Axes of the ``periodic`` option as ``""``, ``"x"``, ``"y"`` or ``"xy"``."""
+    if periodic is None or periodic is False:
+        return ""
+    if periodic is True:
+        return "x"
+    value = str(periodic).lower()
+    if value in ("none", "no", "false"):
+        return ""
+    return value
+
+
 #: Largest block of time steps read at once by :func:`time_blocks` (bytes).
 BLOCK_BYTES = 256 * 2**20
 
@@ -275,6 +318,12 @@ class RegularTracker:
         <algorithm>`): ``True`` or the minimum overlap fraction (``True``
         means 0.25). Adds the columns ``split_from`` and ``merged_into``
         (uid of the other track, missing for none).
+    periodic:
+        Periodic axes: ``"x"`` (e.g. global longitudes: the last column
+        touches the first), ``"y"``, ``"xy"`` (doubly periodic domains of
+        idealised simulations), or ``False``. ``True`` means ``"x"``.
+        Objects, search boxes and shifts then continue across the edge.
+        Not with ``legacy=True``.
     **params:
         Tuning parameters (``field_thresh``, ``iso_thresh``, ``iso_smooth``,
         ``min_size``, ``search_margin``, ``flow_margin``, ``max_disparity``,
@@ -317,9 +366,11 @@ class RegularTracker:
         dtype: str = "float32",
         outlines: bool = False,
         merge_split: bool | float = False,
+        periodic: bool | str = False,
         **params: float,
     ) -> None:
         self.shape = (int(rows), int(cols))
+        self.periodic = _periodic(periodic)
         self.levels = int(levels)
         self.dtype = np.dtype(dtype)
         spacing: dict[str, Any] = {}
@@ -347,6 +398,7 @@ class RegularTracker:
             dtype=self.dtype.name,
             outlines=outlines,
             merge_split=_overlap(merge_split),
+            periodic=self.periodic,
             **spacing,
             **{k.lower(): float(v) for k, v in params.items()},
         )

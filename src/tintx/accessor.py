@@ -176,6 +176,7 @@ class TintAccessor:
         legacy: bool = False,
         leave_bar: bool = False,
         merge_split: bool | float = False,
+        periodic: bool | str | None = None,
         read_steps: int | None = None,
         **params: Any,
     ) -> pd.DataFrame:
@@ -196,6 +197,11 @@ class TintAccessor:
             Find merges and splits of tracks: ``True`` or the minimum overlap
             fraction (``True`` means 0.25). Adds the columns ``split_from``
             and ``merged_into``.
+        periodic:
+            Periodic axes of a regular grid: ``"x"``, ``"y"``, ``"xy"`` or
+            ``False``; ``None`` (default) makes ``x`` periodic for global
+            longitudes. HEALPix grids need no option: the sphere has no
+            edges.
         read_steps:
             Time steps read at once on HEALPix (default: the time chunks of
             the store, at most 256 MiB, see :func:`tintx.core.block_steps`).
@@ -261,11 +267,17 @@ class TintAccessor:
         if grid is None:
             run = self.run(var, time=time, x=x, y=y, crs=crs)
             run.get_tracks(
-                leave_bar=leave_bar, legacy=legacy, merge_split=merge_split, **params
+                leave_bar=leave_bar,
+                legacy=legacy,
+                merge_split=merge_split,
+                periodic=periodic,
+                **params,
             )
             return run.tracks
         if legacy:
             raise ValueError("legacy=True is only for regular grids")
+        if periodic:
+            raise ValueError("periodic is only for regular grids: HEALPix has no edges")
         from .core import HealpixTracker, prefetch, time_blocks
 
         depth, cells, dim = grid

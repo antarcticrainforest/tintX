@@ -5,9 +5,9 @@
 //! contains no other object, and the smoothed field has at most one local
 //! maximum in that region.
 
-use crate::grid::RegularGrid;
+use crate::grid::{COLS, ROWS, RegularGrid};
 use crate::label::{Labels, label};
-use crate::numeric::{argmax, gaussian_filter_2d, gaussian_filter_window};
+use crate::numeric::{argmax, gaussian_filter_2d, gaussian_filter_window_periodic};
 use crate::sample::Sample;
 use rayon::prelude::*;
 
@@ -95,10 +95,10 @@ pub fn isolated<T: Sample>(
         .collect();
     let regions = label(grid, &above).without_small_by(weight, params.min_size);
     // cells of every region in raster order
-    let mut region_cells: Vec<Vec<usize>> = vec![Vec::new(); regions.count as usize];
+    let mut region_cells: Vec<Vec<u32>> = vec![Vec::new(); regions.count as usize];
     for (cell, &r) in regions.labels.iter().enumerate() {
         if r != 0 {
-            region_cells[r as usize - 1].push(cell);
+            region_cells[r as usize - 1].push(cell as u32);
         }
     }
     let max_proj = |c: usize| {
@@ -114,7 +114,12 @@ pub fn isolated<T: Sample>(
     let mut members: Vec<u32> = Vec::new();
     for (k, cells) in region_cells.iter().enumerate() {
         members.clear();
-        members.extend(cells.iter().map(|&c| objects.labels[c]).filter(|&l| l != 0));
+        members.extend(
+            cells
+                .iter()
+                .map(|&c| objects.labels[c as usize])
+                .filter(|&l| l != 0),
+        );
         members.sort_unstable();
         members.dedup();
         if members.len() == 1 {
@@ -123,30 +128,52 @@ pub fn isolated<T: Sample>(
     }
     // smoothed values of a window around each candidate (exactly the values
     // of the full filter); the full filter if the windows cover a lot
-    let window_of = |cells: &[usize]| {
-        let (mut r0, mut r1, mut c0, mut c1) = (usize::MAX, 0, usize::MAX, 0);
-        for &c in cells {
-            let (r, k) = (c / grid.cols, c % grid.cols);
+    // positions of the cells (unwrapped across periodic edges) and the
+    // window around them: one cell more on every side, cut at the edges of
+    // a non-periodic axis
+    let unwrap = |cells: &[u32]| -> Vec<(i64, i64)> {
+        let t = grid.unwrap_thresholds(cells);
+        cells
+            .iter()
+            .map(|&c| {
+                let (r, k) = grid.unwrapped(c as usize, t);
+                (r as i64, k as i64)
+            })
+            .collect()
+    };
+    let window_of = |pos: &[(i64, i64)]| -> [i64; 4] {
+        let (mut r0, mut r1, mut c0, mut c1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+        for &(r, k) in pos {
             r0 = r0.min(r);
             r1 = r1.max(r);
             c0 = c0.min(k);
             c1 = c1.max(k);
         }
-        (
-            r0.saturating_sub(1),
-            (r1 + 1).min(grid.rows - 1),
-            c0.saturating_sub(1),
-            (c1 + 1).min(grid.cols - 1),
-        )
+        let cut = |lo: i64, hi: i64, axis: usize| {
+            if grid.periodic[axis] {
+                (lo - 1, hi + 1)
+            } else {
+                ((lo - 1).max(0), (hi + 1).min(grid.size(axis) as i64 - 1))
+            }
+        };
+        let (r0, r1) = cut(r0, r1, ROWS);
+        let (c0, c1) = cut(c0, c1, COLS);
+        [r0, r1, c0, c1]
     };
-    let window_cells: usize = candidates
+    let positions: Vec<Vec<(i64, i64)>> = candidates
         .iter()
-        .map(|&(k, _)| {
-            let (r0, r1, c0, c1) = window_of(&region_cells[k]);
+        .map(|&(k, _)| unwrap(&region_cells[k]))
+        .collect();
+    let window_cells: i64 = positions
+        .iter()
+        .map(|pos| {
+            let [r0, r1, c0, c1] = window_of(pos);
             (r1 - r0 + 1) * (c1 - c0 + 1)
         })
         .sum();
-    let full: Option<Vec<f64>> = (window_cells > n / 2).then(|| {
+    // the full filter reflects at the edges: only for non-periodic grids
+    let full_filter = !grid.is_periodic() && window_cells as usize > n / 2;
+    let full: Option<Vec<f64>> = full_filter.then(|| {
         let proj: Vec<f64> = (0..n)
             .into_par_iter()
             .with_min_len(1 << 14)
@@ -156,27 +183,25 @@ pub fn isolated<T: Sample>(
     });
     // regions are visited in label order; later regions overwrite earlier
     // ones like in the Python version
-    let single: Vec<bool> = candidates
+    let single: Vec<bool> = positions
         .par_iter()
         .with_min_len(1)
-        .map(|&(k, _)| {
-            let cells = &region_cells[k];
+        .map(|pos| {
             if let Some(f) = &full {
-                return single_max(grid, |r, c| f[r * grid.cols + c], cells);
+                return single_max(grid, |r, c| f[r as usize * grid.cols + c as usize], pos);
             }
-            let (r0, r1, c0, c1) = window_of(cells);
-            let w = gaussian_filter_window(
+            let window = window_of(pos);
+            let [r0, _, c0, c1] = window;
+            let w = gaussian_filter_window_periodic(
                 |r, c| max_proj(r * grid.cols + c),
                 grid.rows,
                 grid.cols,
                 params.iso_smooth,
-                r0,
-                r1,
-                c0,
-                c1,
+                window,
+                grid.periodic,
             );
             let width = c1 - c0 + 1;
-            single_max(grid, |r, c| w[(r - r0) * width + (c - c0)], cells)
+            single_max(grid, |r, c| w[((r - r0) * width + (c - c0)) as usize], pos)
         })
         .collect();
     let mut flags: Vec<Option<bool>> = vec![None; region_cells.len()];
@@ -188,14 +213,14 @@ pub fn isolated<T: Sample>(
             Some(flag) => {
                 let object = cells
                     .iter()
-                    .map(|&c| objects.labels[c])
+                    .map(|&c| objects.labels[c as usize])
                     .find(|&l| l != 0)
                     .expect("one object");
                 result[object as usize - 1] = flag;
             }
             None => {
                 for &c in cells {
-                    let l = objects.labels[c];
+                    let l = objects.labels[c as usize];
                     if l != 0 {
                         result[l as usize - 1] = false;
                     }
@@ -206,23 +231,29 @@ pub fn isolated<T: Sample>(
     result
 }
 
-/// `true` if at most one cell of `cells` is the maximum of its 3 x 3
-/// neighbourhood in the smoothed field (outside the grid counts as 0).
-fn single_max(grid: &RegularGrid, field: impl Fn(usize, usize) -> f64, cells: &[usize]) -> bool {
-    let (rows, cols) = (grid.rows as isize, grid.cols as isize);
-    let at = |r: isize, c: isize| {
-        if r < 0 || c < 0 || r >= rows || c >= cols {
+/// `true` if at most one of the cells at `positions` is the maximum of its
+/// 3 x 3 neighbourhood in the smoothed field `field(row, col)`. Outside the
+/// grid counts as 0 on a non-periodic axis; on a periodic axis the
+/// positions are unwrapped and the field continues.
+fn single_max(
+    grid: &RegularGrid,
+    field: impl Fn(i64, i64) -> f64,
+    positions: &[(i64, i64)],
+) -> bool {
+    let outside =
+        |i: i64, axis: usize| !grid.periodic[axis] && (i < 0 || i >= grid.size(axis) as i64);
+    let at = |r: i64, c: i64| {
+        if outside(r, ROWS) || outside(c, COLS) {
             0.0
         } else {
-            field(r as usize, c as usize)
+            field(r, c)
         }
     };
     let mut maxima = 0;
     let mut window = [0.0; 9];
-    for &cell in cells {
-        let (r, c) = ((cell / grid.cols) as isize, (cell % grid.cols) as isize);
+    for &(r, c) in positions {
         for (k, w) in window.iter_mut().enumerate() {
-            *w = at(r + k as isize / 3 - 1, c + k as isize % 3 - 1);
+            *w = at(r + k as i64 / 3 - 1, c + k as i64 % 3 - 1);
         }
         if argmax(&window) == Some(4) {
             maxima += 1;

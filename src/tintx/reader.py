@@ -236,6 +236,7 @@ class RunDirectory(Cell_tracks):
         legacy: bool = False,
         engine: str = "rust",
         merge_split: bool | float = False,
+        periodic: bool | str | None = None,
         **tracking_parameters: float,
     ) -> int:
         """Apply the ``tint`` tracking algorithm.
@@ -273,6 +274,12 @@ class RunDirectory(Cell_tracks):
             ``split_from`` (on the first row of a track that split off
             another) and ``merged_into`` (on the last row of a track that
             merged into another), with the uid of the other track.
+        periodic: bool or str, default: None
+            Periodic axes: ``"x"``, ``"y"``, ``"xy"`` or ``False``. ``None``
+            (default) makes ``x`` periodic if the longitudes go once around
+            the globe (see :func:`tintx.core.periodic_axes`): a storm that
+            crosses the date line (or 0/360 degrees) keeps its track. ``"xy"``
+            is for doubly periodic domains (e.g. RCE simulations).
         **tracking_parameters: float
             Overwrite the tint tracking parameters with these values for this
             specific tracking. The defaults will be restored afterwards.
@@ -318,11 +325,19 @@ class RunDirectory(Cell_tracks):
             raise ValueError(f"engine must be 'rust' or 'python', not {engine!r}")
         if merge_split and engine == "python":
             raise ValueError("merge_split needs engine='rust'")
+        if periodic and engine == "python":
+            raise ValueError("periodic needs engine='rust'")
         if engine == "rust":
             with set_config(**tracking_parameters) as cfg:
                 parameters = cfg.config.copy()
             return self._get_tracks_rust(
-                parameters, tracking_parameters, legacy, flush, leave_bar, merge_split
+                parameters,
+                tracking_parameters,
+                legacy,
+                flush,
+                leave_bar,
+                merge_split,
+                periodic,
             )
         if flush:
             self.reset_tracks()
@@ -347,13 +362,14 @@ class RunDirectory(Cell_tracks):
         flush: bool,
         leave_bar: bool,
         merge_split: bool | float = False,
+        periodic: bool | str | None = None,
     ) -> int:
         """Track with the Rust core and store the tracks DataFrame."""
         import numpy as np
         import shapely
 
         from .config import DEFAULTS
-        from .core import RegularTracker, cell_sizes, prefetch
+        from .core import RegularTracker, _periodic, cell_sizes, periodic_axes, prefetch
 
         params = {k.lower(): float(v) for k, v in config.items()}
         params.pop("gs_alt", None)
@@ -375,6 +391,9 @@ class RunDirectory(Cell_tracks):
             )
             dy, dx = cell_sizes(lon, lat, geographic=geographic)
             spacing = {"dy": dy, "dx": dx}
+            if periodic is None:
+                periodic = periodic_axes(lon, geographic)
+        axes = _periodic(periodic)
         dtype = "float64" if first.data.dtype == np.float64 else "float32"
         tracker = RegularTracker(
             rows,
@@ -384,6 +403,7 @@ class RunDirectory(Cell_tracks):
             dtype=dtype,
             outlines=True,
             merge_split=merge_split,
+            periodic=axes,
             **spacing,
             **params,
         )
@@ -445,6 +465,8 @@ class RunDirectory(Cell_tracks):
             self._tracks = pd.concat([self._tracks, new])
         stored = {k.upper(): v for k, v in tracker.params.items()}
         stored["LEGACY"] = float(legacy)
+        stored["PERIODIC_X"] = float("x" in axes)
+        stored["PERIODIC_Y"] = float("y" in axes)
         self._parameters[self._track_hash()] = stored
         self.timings = tracker.timings
         return tracker.cells_tracked

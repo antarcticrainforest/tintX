@@ -12,7 +12,7 @@
 //! documentation speaks of metres; [`Spacing::legacy`] reproduces that,
 //! together with its phase correlation conventions (`legacy = true`).
 
-use crate::grid::RegularGrid;
+use crate::grid::{COLS, ROWS, RegularGrid};
 use crate::lsap::assign;
 use crate::numeric::round_to;
 use crate::objects::{ObjectShape, Objects};
@@ -216,34 +216,31 @@ fn ambient_flow(
     fft: &FftCache,
     legacy: bool,
 ) -> Option<[f64; 2]> {
-    let margin_r = p.flow_margin / scale.dy;
-    let margin_c = p.flow_margin / scale.dx;
-    let lb_r = ((shape.center[0] - shape.radius - margin_r) as i64).max(0);
-    let ub_r = ((shape.center[0] + shape.radius + margin_r) as i64).min(grid.rows as i64);
-    let lb_c = ((shape.center[1] - shape.radius - margin_c) as i64).max(0);
-    let ub_c = ((shape.center[1] + shape.radius + margin_c) as i64).min(grid.cols as i64);
-    // python slices [lb:ub + 1] stop at the end of the grid
-    let end_r = (ub_r + 1).min(grid.rows as i64);
-    let end_c = (ub_c + 1).min(grid.cols as i64);
-    if lb_r >= end_r || lb_c >= end_c {
+    let margin = [p.flow_margin / scale.dy, p.flow_margin / scale.dx];
+    // rows and columns of the window: python's [int(lo):int(hi) + 1], cut at
+    // the grid edges; on a periodic axis the window wraps around
+    let axis = |a: usize| -> Vec<usize> {
+        let (c, half) = (shape.center[a], shape.radius + margin[a]);
+        if grid.periodic[a] {
+            grid.span(a, c - half, (c + half).floor() + 1.0)
+        } else {
+            let ub = ((c + half) as i64).min(grid.size(a) as i64);
+            grid.span(a, c - half, (ub + 1) as f64)
+        }
+    };
+    let (row_idx, col_idx) = (axis(ROWS), axis(COLS));
+    if row_idx.is_empty() || col_idx.is_empty() {
         return None;
     }
-    let (rows, cols) = ((end_r - lb_r) as usize, (end_c - lb_c) as usize);
+    let (rows, cols) = (row_idx.len(), col_idx.len());
     let mut r1 = Vec::with_capacity(rows * cols);
     let mut r2 = Vec::with_capacity(rows * cols);
-    for r in lb_r as usize..end_r as usize {
-        let start = r * grid.cols + lb_c as usize;
-        let stop = r * grid.cols + end_c as usize;
-        r1.extend(
-            image1[start..stop]
-                .iter()
-                .map(|&l| f64::from(u8::from(l != 0))),
-        );
-        r2.extend(
-            image2[start..stop]
-                .iter()
-                .map(|&l| f64::from(u8::from(l != 0))),
-        );
+    for &r in &row_idx {
+        let start = r * grid.cols;
+        for &c in &col_idx {
+            r1.push(f64::from(u8::from(image1[start + c] != 0)));
+            r2.push(f64::from(u8::from(image2[start + c] != 0)));
+        }
     }
     if legacy {
         return fft.flow_vector(&r1, &r2, rows, cols, false);
@@ -330,20 +327,18 @@ pub fn disparities(
             let pred = [shape.center[0] + shift[0], shape.center[1] + shift[1]];
             let rr = p.search_margin / scale.dy;
             let rc = p.search_margin / scale.dx;
-            let x1 = ((pred[0] - rr) as i64).max(0);
-            let x2 = ((pred[0] + rr + 1.0) as i64).min(grid.rows as i64);
-            let y1 = ((pred[1] - rc) as i64).max(0);
-            let y2 = ((pred[1] + rc + 1.0) as i64).min(grid.cols as i64);
-            if x2 - x1 < 5 || y2 - y1 < 5 {
+            let box_rows = grid.span(ROWS, pred[0] - rr, pred[0] + rr + 1.0);
+            let box_cols = grid.span(COLS, pred[1] - rc, pred[1] + rc + 1.0);
+            if box_rows.len() < 5 || box_cols.len() < 5 {
                 return (row, record);
             }
             let mut found: Vec<u32> = Vec::new();
-            for r in x1 as usize..x2 as usize {
+            for &r in &box_rows {
                 let start = r * grid.cols;
                 found.extend(
-                    frame2.labels[start + y1 as usize..start + y2 as usize]
+                    box_cols
                         .iter()
-                        .copied()
+                        .map(|&c| frame2.labels[start + c])
                         .filter(|&l| l != 0),
                 );
             }
@@ -351,7 +346,11 @@ pub fn disparities(
             found.dedup();
             for &target in &found {
                 let t = &frame2.objects.shapes[target as usize - 1];
-                let d = dist(t.center, pred) + size_change(t.area as f64, shape.area as f64);
+                let gap = [
+                    grid.delta(ROWS, t.center[0] - pred[0]),
+                    grid.delta(COLS, t.center[1] - pred[1]),
+                ];
+                let d = dist(gap, [0.0, 0.0]) + size_change(t.area as f64, shape.area as f64);
                 let d = if d > p.max_disparity { LARGE_NUM } else { d };
                 row[target as usize - 1] = d as f32;
             }

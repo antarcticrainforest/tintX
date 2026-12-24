@@ -4,7 +4,7 @@
 //! table when the next frame has been seen, because the match with the next
 //! frame decides which track an object continues.
 
-use crate::grid::RegularGrid;
+use crate::grid::{COLS, ROWS, RegularGrid};
 use crate::isolation::{IsolationParams, MASKED_FILL, isolated};
 use crate::label::{Labels, label};
 use crate::mergesplit::{links, overlap_regular};
@@ -559,7 +559,9 @@ impl<T: Sample> Tracker<T> {
                 }
                 let a = frame1.objects.shapes[i].center_int;
                 let b = f2.objects.shapes[id2 as usize - 1].center_int;
-                Some([b[0] - a[0], b[1] - a[1]])
+                // the shorter way round on a periodic axis
+                let step = |axis: usize, d: i64| self.grid.delta(axis, d as f64) as i64;
+                Some([step(ROWS, b[0] - a[0]), step(COLS, b[1] - a[1])])
             })
             .collect();
         cur.merged_into = vec![None; n1];
@@ -651,8 +653,13 @@ impl<T: Sample> Tracker<T> {
             t.obs_num.push(cur.obs_num[i]);
             t.grid_x.push(shape.centroid[1]);
             t.grid_y.push(shape.centroid[0]);
-            t.row.push(shape.centroid[0].round_ties_even() as u32);
-            t.col.push(shape.centroid[1].round_ties_even() as u32);
+            // the nearest cell (on a periodic axis 9.6 of 10 cells is cell 0)
+            let nearest = |axis: usize, x: f64| {
+                let i = x.round_ties_even() as i64;
+                self.grid.wrap(axis, i).unwrap_or(i as usize) as u32
+            };
+            t.row.push(nearest(ROWS, shape.centroid[0]));
+            t.col.push(nearest(COLS, shape.centroid[1]));
             t.area.push(shape.area as u64);
             t.max.push(max);
             t.mean.push(mean);

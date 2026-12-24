@@ -280,14 +280,73 @@ pub fn gaussian_filter_window(
         r0 <= r1 && r1 < rows && c0 <= c1 && c1 < cols,
         "window outside the grid"
     );
+    gaussian_filter_window_periodic(
+        value,
+        rows,
+        cols,
+        sigma,
+        [r0 as i64, r1 as i64, c0 as i64, c1 as i64],
+        [false, false],
+    )
+}
+
+/// [`gaussian_filter_window`] on a grid with periodic axes.
+///
+/// `periodic` is `[rows, cols]`; a periodic axis wraps around instead of
+/// reflecting at the edges, and the window `[r0, r1, c0, c1]` may lie
+/// partly beyond the edge of a periodic axis (unwrapped positions, e.g.
+/// columns 8 to 11 of a 10-column grid). Non-periodic axes must lie inside
+/// the grid.
+///
+/// # Examples
+///
+/// A field that is periodic in `x` smooths the same wherever the window is:
+///
+/// ```
+/// use tintx_core::numeric::gaussian_filter_window_periodic;
+///
+/// let (rows, cols) = (5, 12);
+/// let f = |r: usize, c: usize| ((r * 7 + c * 3) % 5) as f64;
+/// let a = gaussian_filter_window_periodic(f, rows, cols, 1.5, [1, 2, 10, 13], [false, true]);
+/// let b = gaussian_filter_window_periodic(f, rows, cols, 1.5, [1, 2, -2, 1], [false, true]);
+/// assert_eq!(a, b); // columns 10, 11, 12 = 0, 13 = 1 and -2 = 10, ..., 1
+/// ```
+///
+/// # Panics
+///
+/// Panics if the window is empty or outside the grid on a non-periodic
+/// axis.
+#[must_use]
+pub fn gaussian_filter_window_periodic(
+    value: impl Fn(usize, usize) -> f64,
+    rows: usize,
+    cols: usize,
+    sigma: f64,
+    window: [i64; 4],
+    periodic: [bool; 2],
+) -> Vec<f64> {
+    let [r0, r1, c0, c1] = window;
+    let inside =
+        |lo: i64, hi: i64, n: usize, wrap: bool| lo <= hi && (wrap || (lo >= 0 && hi < n as i64));
+    assert!(
+        inside(r0, r1, rows, periodic[0]) && inside(c0, c1, cols, periodic[1]),
+        "window outside the grid"
+    );
+    let index = |i: i64, n: usize, wrap: bool| {
+        if wrap {
+            i.rem_euclid(n as i64) as usize
+        } else {
+            reflect(i as isize, n)
+        }
+    };
     let kernel = gaussian_kernel(sigma);
     let radius = kernel.len() / 2;
     let centre = kernel[radius];
-    let point = |get: &dyn Fn(usize) -> f64, i: usize, n: usize| {
-        let mut acc = get(i) * centre;
+    let point = |get: &dyn Fn(usize) -> f64, i: i64, n: usize, wrap: bool| {
+        let mut acc = get(index(i, n, wrap)) * centre;
         for j in (1..=radius).rev() {
-            let right = get(reflect(i as isize + j as isize, n));
-            let left = get(reflect(i as isize - j as isize, n));
+            let right = get(index(i + j as i64, n, wrap));
+            let left = get(index(i - j as i64, n, wrap));
             acc += (right + left) * kernel[radius - j];
         }
         acc
@@ -295,7 +354,7 @@ pub fn gaussian_filter_window(
     // columns that the second pass reads
     let mut needed: Vec<usize> = (c0..=c1)
         .flat_map(|c| {
-            (0..=2 * radius).map(move |j| reflect(c as isize + j as isize - radius as isize, cols))
+            (0..=2 * radius as i64).map(move |j| index(c + j - radius as i64, cols, periodic[1]))
         })
         .collect();
     needed.sort_unstable();
@@ -304,17 +363,17 @@ pub fn gaussian_filter_window(
     for (k, &c) in needed.iter().enumerate() {
         slot[c] = k;
     }
-    let width = c1 - c0 + 1;
-    let mut out = Vec::with_capacity((r1 - r0 + 1) * width);
+    let width = (c1 - c0 + 1) as usize;
+    let mut out = Vec::with_capacity((r1 - r0 + 1) as usize * width);
     let mut first = vec![0.0; needed.len()];
     for r in r0..=r1 {
         // pass 1 (along rows, axis 0) for the needed columns of this row
         for (k, &c) in needed.iter().enumerate() {
-            first[k] = point(&|i| value(i, c), r, rows);
+            first[k] = point(&|i| value(i, c), r, rows, periodic[0]);
         }
         // pass 2 (along columns, axis 1)
         for c in c0..=c1 {
-            out.push(point(&|j| first[slot[j]], c, cols));
+            out.push(point(&|j| first[slot[j]], c, cols, periodic[1]));
         }
     }
     out
