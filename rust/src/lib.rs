@@ -59,6 +59,7 @@ pub mod healpix;
 pub mod isolation;
 pub mod label;
 pub mod lsap;
+pub mod mergesplit;
 pub mod numeric;
 pub mod objects;
 pub mod phase;

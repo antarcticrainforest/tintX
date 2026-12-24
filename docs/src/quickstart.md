@@ -92,6 +92,7 @@ uids continue after the existing ones.
 | `max`, `mean` | maximum and mean of the field in the object |
 | `isolated` | no other object above `iso_thresh` touches it and it has one maximum |
 | `geometry` | outline as a shapely polygon in the `x`/`y` coordinates |
+| `split_from`, `merged_into` | with `merge_split=True`: uid of the track this one split from (first row) or merged into (last row), see [merging and splitting](algorithm.md#merging-and-splitting) |
 
 ## Frame by frame
 
@@ -134,6 +135,6 @@ tintx plot tracks.h5 -o tracks.mp4 --animate
 ```
 
 Lengths are in metres and `--min-size` in km²; `--legacy` gives the old
-results.
+results, `--merge-split 0.25` links merges and splits.
 
 `tintx --help` lists all options.

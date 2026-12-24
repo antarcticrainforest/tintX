@@ -28,6 +28,36 @@ Gaussian of `iso_smooth` cells, has only one maximum in it. `iso_thresh`
 should be below `field_thresh` (TINT: 8 and 32 dBZ); an object without cells
 above `iso_thresh` is never isolated.
 
+## Merging and splitting
+
+TINT links every object to at most one object of the next frame. When two
+storms merge, the track of one of them ends; when a storm splits, the parts
+that are not matched start new tracks. With `merge_split=True` (off by
+default) these events are linked, in the manner of TITAN (Dixon and Wiener,
+1993):
+
+1. Every object of a frame is moved by its predicted shift (the corrected
+   shift on regular grids, the predicted velocity on HEALPix), and its cells
+   are counted in the objects of the next frame.
+2. **Merge:** an object whose track ends covers at least the fraction
+   `min_overlap` of its own cells with an object that continues another
+   track. Its last row gets `merged_into` = the uid of that track.
+3. **Split:** an object that starts a new track has at least the fraction
+   `min_overlap` of its cells covered by an object whose track continues.
+   Its first row gets `split_from` = the uid of that track.
+4. If several objects qualify, the largest overlap wins.
+
+`merge_split=True` uses `min_overlap = 0.25`; pass a number for another
+fraction (`merge_split=0.5`). The matching itself and so the tracks do not
+change. On the CPOL sample (`field_thresh=1`, `min_size=20`, 255 tracks) it
+finds 54 splits and 51 merges; on a day of CMORPH at HEALPix level 10 (10 042
+tracks) 948 splits and 1146 merges, for 0.15 s more.
+
+```python
+tracks = ds.tint.track("pr", merge_split=True)
+children = tracks[tracks.split_from.notna()]
+```
+
 ## Units and the `legacy` switch
 
 The Python versions of tintX had errors that change the results. They are

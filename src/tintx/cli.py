@@ -276,6 +276,15 @@ def plot(
     ),
 )
 @click.option(
+    "--merge-split",
+    type=click.FloatRange(0, 1, min_open=True),
+    default=None,
+    help=(
+        "Link merges and splits of tracks; the value is the minimum overlap "
+        "fraction, e.g. 0.25. Adds the columns split_from and merged_into."
+    ),
+)
+@click.option(
     "--legacy",
     is_flag=True,
     help="Reproduce tintX before the Rust core: lengths divided by the grid shape, "
@@ -291,6 +300,7 @@ def track(
     time_coord: str = "time",
     output: Path | None = None,
     legacy: bool = False,
+    merge_split: float | None = None,
     **parameters: float | None,
 ) -> None:
     """Apply the tintX tracking algorithm.
@@ -329,7 +339,9 @@ def track(
     )
     outf = Path(".").absolute() / f"tintx_tracks_{variable}_{time_suffix}.hdf5"
     output = output or outf
-    num_tracks = run_d.get_tracks(legacy=legacy, **given)
+    num_tracks = run_d.get_tracks(
+        legacy=legacy, merge_split=merge_split or False, **given
+    )
     click.echo(f"Found and tracked {num_tracks} objects.")
     output.parent.mkdir(exist_ok=True, parents=True)
     run_d.save_tracks(output)

@@ -23,6 +23,7 @@
 use crate::healpix::{EARTH_RADIUS, HealpixGrid};
 use crate::label::{Labels, label};
 use crate::lsap::assign;
+use crate::mergesplit::{links, overlap};
 use crate::sample::{Sample, nan_max_mean};
 use crate::tint::{LARGE_NUM, Params};
 use crate::tracker::TrackError;
@@ -519,6 +520,12 @@ pub struct SphereTable {
     pub source: Vec<Option<MotionSource>>,
     /// Result of the isolation test.
     pub isolated: Vec<bool>,
+    /// Uid of the track this one split from, on its first row (with
+    /// [`SphereTracker::merge_split`]).
+    pub split_from: Vec<Option<u64>>,
+    /// Uid of the track this one merged into, on its last row (with
+    /// [`SphereTracker::merge_split`]).
+    pub merged_into: Vec<Option<u64>>,
     /// Nested indices of the cells of each object (if requested).
     pub cells: Vec<Vec<u64>>,
 }
@@ -565,6 +572,8 @@ struct Current {
     id2: Vec<u32>,
     /// Velocity from this frame to the partner.
     velocity: Vec<Option<[f64; 2]>>,
+    split_from: Vec<Option<u64>>,
+    merged_into: Vec<Option<u64>>,
 }
 
 /// Tracks objects on a `HEALPix` grid, frame by frame.
@@ -620,6 +629,10 @@ pub struct SphereTracker<T: Sample> {
     timings: SphereTimings,
     /// Scratch buffer of the isolation test, one entry per cell.
     visit: Vec<u32>,
+    /// Minimum overlap fraction of merges and splits, `None` for off.
+    merge_split: Option<f64>,
+    /// Parents of the objects of the pending frame that start a track.
+    pending_splits: Vec<Option<u64>>,
 }
 
 impl<T: Sample> SphereTracker<T> {
@@ -640,7 +653,18 @@ impl<T: Sample> SphereTracker<T> {
             table: SphereTable::default(),
             timings: SphereTimings::default(),
             visit: Vec::new(),
+            merge_split: None,
+            pending_splits: Vec::new(),
         }
+    }
+
+    /// Finds merges and splits (see [`crate::mergesplit`]) with this minimum
+    /// overlap fraction (`None` for none). The cells of an object are moved
+    /// by its predicted velocity before the overlap is counted.
+    #[must_use]
+    pub fn merge_split(mut self, min_overlap: Option<f64>) -> Self {
+        self.merge_split = min_overlap;
+        self
     }
 
     /// The rows written so far.
@@ -824,15 +848,43 @@ impl<T: Sample> SphereTracker<T> {
                 }
             }
         }
-        for from in &came_from {
+        let splits = std::mem::take(&mut self.pending_splits);
+        for (i, from) in came_from.iter().enumerate() {
             if let (Some(pos), Some(c)) = (from, &self.current) {
                 cur.uid.push(c.uid[*pos]);
                 cur.obs_num.push(c.obs_num[*pos] + 1);
+                cur.split_from.push(None);
             } else {
                 cur.uid.push(self.next_uid);
                 self.next_uid += 1;
                 cur.obs_num.push(0);
+                cur.split_from.push(splits.get(i).copied().flatten());
             }
+        }
+        cur.merged_into = vec![None; n1];
+        if let (Some(min_overlap), Some(f2)) = (self.merge_split, frame2) {
+            let dt = f2.time - frame1.time;
+            let grid = &self.grid;
+            let ov = overlap(
+                n1,
+                |i| o1.cells(i),
+                |i, c| grid.index_at(displace(grid.unit_vector(c as usize), predicted[i].0, dt)),
+                &f2.objects.labels.labels,
+            );
+            let area = |o: &Objects| o.shapes.iter().map(|s| s.area).collect::<Vec<_>>();
+            let l = links(&ov, &pairs, &area(o1), &area(&f2.objects), min_overlap);
+            let mut continues: Vec<Option<usize>> = vec![None; f2.objects.len()];
+            for (i, &j) in pairs.iter().enumerate() {
+                if j != 0 && continues[j as usize - 1].is_none() {
+                    continues[j as usize - 1] = Some(i);
+                }
+            }
+            cur.merged_into = l
+                .merged_into
+                .iter()
+                .map(|j| j.and_then(|j| continues[j]).map(|i| cur.uid[i]))
+                .collect();
+            self.pending_splits = l.split_from.iter().map(|i| i.map(|i| cur.uid[i])).collect();
         }
         cur.velocity = pairs
             .iter()
@@ -906,6 +958,10 @@ impl<T: Sample> SphereTracker<T> {
             t.velocity.push(v);
             t.source.push(s);
             t.isolated.push(iso[i]);
+            if self.merge_split.is_some() {
+                t.split_from.push(cur.split_from[i]);
+                t.merged_into.push(cur.merged_into[i]);
+            }
             if self.keep_cells {
                 t.cells.push(
                     o.cells(i)
@@ -1078,5 +1134,64 @@ mod tests {
         tracker.finish();
         assert_eq!(tracker.table().isolated, vec![true, true]);
         assert!(tracker.timings().isolation > Duration::ZERO);
+    }
+
+    /// 5 inside the boxes `(lon0, lon1, lat0, lat1)` in degrees, else 0.
+    fn boxes(grid: &HealpixGrid, list: &[(f64, f64, f64, f64)]) -> Vec<f32> {
+        (0..grid.len_cells())
+            .map(|i| {
+                let (lon, lat) = grid.center(i);
+                let (lon, lat) = (lon.to_degrees(), lat.to_degrees());
+                let inside = list
+                    .iter()
+                    .any(|&(a, b, c, d)| lon >= a && lon < b && lat >= c && lat < d);
+                if inside { 5.0 } else { 0.0 }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn merges_and_splits_on_the_sphere() {
+        let grid = HealpixGrid::global(7).unwrap(); // cells of about 50 km
+        let params = Params {
+            field_thresh: 1.0,
+            min_size: 5000.0,
+            search_margin: 400_000.0,
+            flow_margin: 1_000_000.0,
+            ..Params::metric()
+        };
+        let mut tracker =
+            SphereTracker::<f32>::new(grid.clone(), 1, params, false).merge_split(Some(0.25));
+        // left: one box splits into two; right: two boxes merge into one
+        let before = [
+            (10.0, 20.0, -5.0, 5.0),
+            (40.0, 44.0, -5.0, 5.0),
+            (46.0, 50.0, -5.0, 5.0),
+        ];
+        let after = [
+            (10.0, 14.0, -5.0, 5.0),
+            (16.0, 20.0, -5.0, 5.0),
+            (40.0, 50.0, -5.0, 5.0),
+        ];
+        tracker.push(boxes(&grid, &before), 0.0).unwrap();
+        tracker.push(boxes(&grid, &after), 3600.0).unwrap();
+        tracker.finish();
+        let t = tracker.table();
+        assert_eq!(t.len(), 6);
+        let lon = |i: usize| t.lon[i];
+        // the box at lon 10..20 (scan 0) has one part that starts a new track
+        let left = (0..3).find(|&i| lon(i) < 30.0).unwrap();
+        let splits: Vec<usize> = (0..6).filter(|&i| t.split_from[i].is_some()).collect();
+        assert_eq!(splits.len(), 1, "{:?}", t.split_from);
+        assert_eq!(t.scan[splits[0]], 1);
+        assert_eq!(t.split_from[splits[0]], Some(t.uid[left]));
+        // one of the right boxes ends and merges into the track of the other
+        let merges: Vec<usize> = (0..6).filter(|&i| t.merged_into[i].is_some()).collect();
+        assert_eq!(merges.len(), 1, "{:?}", t.merged_into);
+        let m = merges[0];
+        assert_eq!(t.scan[m], 0);
+        let into = t.merged_into[m].unwrap();
+        assert_ne!(into, t.uid[m]);
+        assert!((0..6).any(|i| t.scan[i] == 1 && t.uid[i] == into && lon(i) > 30.0));
     }
 }

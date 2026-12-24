@@ -33,10 +33,15 @@ def test_tracking_and_plotting(real_data_files: Path) -> None:
                 "--start=2006-11-16T03:00:00",
                 "--end=2006-11-16T11:00:00",
                 f"--output={save_file}",
+                "--merge-split=0.25",
             ],
             standalone_mode=False,
         )
         assert save_file.is_file()
+        from tintx import RunDirectory
+
+        tracks = RunDirectory.from_dataframe(save_file).tracks
+        assert {"split_from", "merged_into"} <= set(tracks.columns)
         tintx(
             [
                 "plot",

@@ -175,6 +175,7 @@ class TintAccessor:
         crs: Any = "epsg:4326",
         legacy: bool = False,
         leave_bar: bool = False,
+        merge_split: bool | float = False,
         **params: Any,
     ) -> pd.DataFrame:
         """Track a variable and return the tracks.
@@ -190,6 +191,10 @@ class TintAccessor:
             Reproduce the Python tintX (regular grids only).
         leave_bar:
             Keep the progress bar (regular grids).
+        merge_split:
+            Find merges and splits of tracks: ``True`` or the minimum overlap
+            fraction (``True`` means 0.25). Adds the columns ``split_from``
+            and ``merged_into``.
         **params:
             Tuning parameters, see :mod:`tintx.config` (lengths in metres,
             ``min_size`` in km²). On HEALPix: ``field_thresh``,
@@ -250,7 +255,9 @@ class TintAccessor:
         grid = healpix_grid(ds, var)
         if grid is None:
             run = self.run(var, time=time, x=x, y=y, crs=crs)
-            run.get_tracks(leave_bar=leave_bar, legacy=legacy, **params)
+            run.get_tracks(
+                leave_bar=leave_bar, legacy=legacy, merge_split=merge_split, **params
+            )
             return run.tracks
         if legacy:
             raise ValueError("legacy=True is only for regular grids")
@@ -268,6 +275,7 @@ class TintAccessor:
             cells=cells,
             levels=da.sizes[other[0]] if other else 1,
             dtype=dtype,
+            merge_split=merge_split,
             **params,
         )
         times = da[time].values

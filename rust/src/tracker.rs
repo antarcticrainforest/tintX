@@ -7,6 +7,7 @@
 use crate::grid::RegularGrid;
 use crate::isolation::{IsolationParams, MASKED_FILL, isolated};
 use crate::label::{Labels, label};
+use crate::mergesplit::{links, overlap_regular};
 use crate::numeric::round_to;
 use crate::objects::Objects;
 use crate::phase::{FftCache, PeakConvention, Smoothing, Spectrum};
@@ -55,6 +56,8 @@ struct Current {
     id2: Vec<u32>,
     obs_num: Vec<u32>,
     last_heads: Vec<Option<[i64; 2]>>,
+    split_from: Vec<Option<u64>>,
+    merged_into: Vec<Option<u64>>,
 }
 
 /// Columns of the track table: one row per object and frame.
@@ -88,6 +91,12 @@ pub struct TrackTable {
     pub outlines: Vec<Vec<Outline>>,
     /// How the shift was chosen.
     pub shifts: Vec<ShiftRecord>,
+    /// Uid of the track this one split from, on its first row (with
+    /// [`Options::merge_split`]).
+    pub split_from: Vec<Option<u64>>,
+    /// Uid of the track this one merged into, on its last row (with
+    /// [`Options::merge_split`]).
+    pub merged_into: Vec<Option<u64>>,
 }
 
 impl TrackTable {
@@ -156,11 +165,17 @@ pub enum Mode {
 pub struct Options {
     /// Compute object outlines (polygons).
     pub outlines: bool,
+    /// Find merges and splits (see [`crate::mergesplit`]) with this minimum
+    /// overlap fraction; `None` (default) for none.
+    pub merge_split: Option<f64>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { outlines: true }
+        Self {
+            outlines: true,
+            merge_split: None,
+        }
     }
 }
 
@@ -209,7 +224,7 @@ impl Default for Options {
 ///
 /// let grid = RegularGrid::new(20, 20);
 /// let params = Params { field_thresh: 0.5, min_size: 1.0, ..Params::default() };
-/// let options = Options { outlines: false };
+/// let options = Options { outlines: false, ..Options::default() };
 /// let mut tracker = Tracker::<f64>::new(grid, 1, params, options, Mode::Legacy);
 /// assert!(tracker.legacy());
 /// let blob = |r0: usize, c0: usize| {
@@ -250,6 +265,8 @@ pub struct Tracker<T: Sample> {
     tally: [u64; 6],
     table: TrackTable,
     timings: Timings,
+    /// Parents of the objects of the pending frame that start a track.
+    pending_splits: Vec<Option<u64>>,
 }
 
 impl<T: Sample> Tracker<T> {
@@ -290,6 +307,7 @@ impl<T: Sample> Tracker<T> {
             tally: [0; 6],
             table: TrackTable::default(),
             timings: Timings::default(),
+            pending_splits: Vec::new(),
         }
     }
 
@@ -431,6 +449,7 @@ impl<T: Sample> Tracker<T> {
         frame2: Option<&FrameState<T>>,
         spectrum1: Option<Spectrum>,
     ) {
+        let splits = std::mem::take(&mut self.pending_splits);
         if frame1.labels.count == 0 {
             self.new_rain = true;
             self.current = None;
@@ -521,10 +540,12 @@ impl<T: Sample> Tracker<T> {
             if let Some((uid, obs)) = prev {
                 cur.uid.push(uid);
                 cur.obs_num.push(obs + 1);
+                cur.split_from.push(None);
             } else {
                 cur.uid.push(self.next_uid);
                 self.next_uid += 1;
                 cur.obs_num.push(0);
+                cur.split_from.push(splits.get(obj).copied().flatten());
             }
         }
         self.new_rain = false;
@@ -541,6 +562,35 @@ impl<T: Sample> Tracker<T> {
                 Some([b[0] - a[0], b[1] - a[1]])
             })
             .collect();
+        cur.merged_into = vec![None; n1];
+        if let (Some(min_overlap), Some(f2)) = (self.options.merge_split, frame2) {
+            let started = Instant::now();
+            let n2 = f2.objects.len();
+            let overlap = overlap_regular(
+                &self.grid,
+                n1,
+                |i| frame1.objects.cells(i),
+                |i| records.get(i).map_or([0.0, 0.0], |r| r.corrected),
+                &f2.labels.labels,
+            );
+            let area = |o: &Objects| o.shapes.iter().map(|s| s.area).collect::<Vec<_>>();
+            let l = links(
+                &overlap,
+                &pairs,
+                &area(&frame1.objects),
+                &area(&f2.objects),
+                min_overlap,
+            );
+            // the track that continues in object j of frame 2
+            let continues = inverse(&pairs, n2);
+            cur.merged_into = l
+                .merged_into
+                .iter()
+                .map(|j| j.and_then(|j| continues[j]).map(|i| cur.uid[i]))
+                .collect();
+            self.pending_splits = l.split_from.iter().map(|i| i.map(|i| cur.uid[i])).collect();
+            self.timings.matching += started.elapsed();
+        }
         cur.id2 = pairs;
         self.write(frame1, &cur, &records);
         self.current = Some(cur);
@@ -607,6 +657,10 @@ impl<T: Sample> Tracker<T> {
             t.max.push(max);
             t.mean.push(mean);
             t.isolated.push(iso[i]);
+            if self.options.merge_split.is_some() {
+                t.split_from.push(cur.split_from[i]);
+                t.merged_into.push(cur.merged_into[i]);
+            }
             if self.options.outlines {
                 let label = i as u32 + 1;
                 let labels = &frame.labels.labels;
@@ -648,5 +702,75 @@ fn level0<T: Sample>(data: &[T]) -> impl Fn(usize) -> f64 + Sync + '_ {
         } else {
             data[i].to_f64()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frames of 30 x 60 cells with rectangles `(row0, row1, col0, col1)`.
+    fn frame(boxes: &[(usize, usize, usize, usize)]) -> Vec<f32> {
+        let mut f = vec![0.0f32; 30 * 60];
+        for &(r0, r1, c0, c1) in boxes {
+            for r in r0..r1 {
+                for c in c0..c1 {
+                    f[r * 60 + c] = 5.0;
+                }
+            }
+        }
+        f
+    }
+
+    #[test]
+    fn merges_and_splits_are_linked() {
+        let grid = RegularGrid::new(30, 60);
+        let params = Params {
+            field_thresh: 1.0,
+            min_size: 4.0,
+            ..Params::metric()
+        };
+        let options = Options {
+            outlines: false,
+            merge_split: Some(0.25),
+        };
+        let mode = Mode::Fixed(Spacing::uniform(30, 1000.0, 1000.0).unwrap());
+        let mut t = Tracker::<f32>::new(grid, 1, params, options, mode);
+        // left: one block splits into two; right: two blocks merge into one;
+        // a large block that does not move (uid 3) keeps the global shift at 0
+        let still = (22, 30, 10, 55);
+        let frames = [
+            frame(&[(10, 20, 5, 17), (10, 20, 35, 40), (10, 20, 43, 48), still]),
+            frame(&[(10, 20, 5, 10), (10, 20, 12, 17), (10, 20, 35, 48), still]),
+            frame(&[(10, 20, 5, 10), (10, 20, 12, 17), (10, 20, 35, 48), still]),
+        ];
+        for (k, f) in frames.into_iter().enumerate() {
+            t.push(f, 600.0 * k as f64).unwrap();
+        }
+        t.finish();
+        let tab = t.table();
+        let rows: Vec<(u64, u64, Option<u64>, Option<u64>)> = (0..tab.len())
+            .map(|i| {
+                (
+                    tab.scan[i],
+                    tab.uid[i],
+                    tab.split_from[i],
+                    tab.merged_into[i],
+                )
+            })
+            .collect();
+        // one new track in scan 1 split from the left block (uid 0)
+        let splits: Vec<_> = rows.iter().filter(|r| r.2.is_some()).collect();
+        assert_eq!(splits.len(), 1, "{rows:?}");
+        assert_eq!((splits[0].0, splits[0].2), (1, Some(0)));
+        // one of the right blocks (uids 1, 2) ends in scan 0 and merges into the other
+        let merges: Vec<_> = rows.iter().filter(|r| r.3.is_some()).collect();
+        assert_eq!(merges.len(), 1, "{rows:?}");
+        let (scan, uid, _, into) = *merges[0];
+        assert_eq!(scan, 0);
+        assert!(uid == 1 || uid == 2);
+        assert_eq!(into, Some(3 - uid));
+        // the merged track has no row after scan 0
+        assert!(!rows.iter().any(|r| r.1 == uid && r.0 > 0));
     }
 }

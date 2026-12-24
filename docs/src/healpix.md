@@ -75,6 +75,7 @@ The steps are those of TINT, adapted to the sphere:
 | `area`, `area_km2` | size in cells and in km² |
 | `max`, `mean` | maximum and mean of the field |
 | `isolated` | result of the isolation test |
+| `split_from`, `merged_into` | with `merge_split=True`: uid of the parent or of the track merged into, missing for none ([details](algorithm.md#merging-and-splitting)) |
 | `u`, `v` | velocity east and north (m/s) used for the prediction |
 | `motion` | where `u`, `v` came from: `own`, `ambient`, `none`, `last` (last frame) |
 

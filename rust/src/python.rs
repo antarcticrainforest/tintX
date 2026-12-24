@@ -62,6 +62,21 @@ fn pairs(py: Python<'_>, values: impl Iterator<Item = [f64; 2]>) -> Bound<'_, Py
     PyArray2::from_vec2(py, &rows).expect("rows have two values")
 }
 
+/// Uids of linked tracks as integers, `-1` for none.
+fn link_ids(v: Vec<Option<u64>>) -> Vec<i64> {
+    v.into_iter().map(|u| u.map_or(-1, |u| u as i64)).collect()
+}
+
+/// Checks the minimum overlap fraction of the merge/split option.
+fn check_overlap(merge_split: Option<f64>) -> PyResult<()> {
+    match merge_split {
+        Some(m) if !(m > 0.0 && m <= 1.0) => Err(PyValueError::new_err(format!(
+            "merge_split is the minimum overlap fraction (0 < f <= 1), not {m}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn table_dict<'py>(py: Python<'py>, t: TrackTable) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("scan", PyArray1::from_vec(py, t.scan))?;
@@ -114,6 +129,13 @@ fn table_dict<'py>(py: Python<'py>, t: TrackTable) -> PyResult<Bound<'py, PyDict
         outlines.append(parts)?;
     }
     d.set_item("outlines", outlines)?;
+    if !t.split_from.is_empty() {
+        d.set_item("split_from", PyArray1::from_vec(py, link_ids(t.split_from)))?;
+        d.set_item(
+            "merged_into",
+            PyArray1::from_vec(py, link_ids(t.merged_into)),
+        )?;
+    }
     Ok(d)
 }
 
@@ -140,9 +162,9 @@ impl RegularTracker {
     #[new]
     #[pyo3(signature = (
         rows, cols, *, dy = None, dx = None, legacy = false, levels = 1, dtype = "float32",
-        outlines = true, field_thresh = None, iso_thresh = None, iso_smooth = None,
-        min_size = None, search_margin = None, flow_margin = None, max_disparity = None,
-        max_flow_mag = None, max_shift_disp = None, gs_alt = None,
+        outlines = true, merge_split = None, field_thresh = None, iso_thresh = None,
+        iso_smooth = None, min_size = None, search_margin = None, flow_margin = None,
+        max_disparity = None, max_flow_mag = None, max_shift_disp = None, gs_alt = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -154,6 +176,7 @@ impl RegularTracker {
         levels: usize,
         dtype: &str,
         outlines: bool,
+        merge_split: Option<f64>,
         field_thresh: Option<f64>,
         iso_thresh: Option<f64>,
         iso_smooth: Option<f64>,
@@ -201,7 +224,11 @@ impl RegularTracker {
             }
         };
         let grid = RegularGrid::new(rows, cols);
-        let options = Options { outlines };
+        check_overlap(merge_split)?;
+        let options = Options {
+            outlines,
+            merge_split,
+        };
         let inner = match dtype {
             "float32" | "f4" => Inner::F32(Tracker::new(grid, levels, params, options, mode)),
             "float64" | "f8" => Inner::F64(Tracker::new(grid, levels, params, options, mode)),
@@ -361,7 +388,7 @@ impl HealpixTracker {
     #[new]
     #[pyo3(signature = (
         depth, *, cells = None, levels = 1, dtype = "float32", keep_cells = false,
-        field_thresh = None, iso_thresh = None, iso_smooth = None, min_size = None,
+        merge_split = None, field_thresh = None, iso_thresh = None, iso_smooth = None, min_size = None,
         search_margin = None, flow_margin = None, max_disparity = None, max_flow_mag = None,
     ))]
     #[allow(clippy::too_many_arguments)]
@@ -371,6 +398,7 @@ impl HealpixTracker {
         levels: usize,
         dtype: &str,
         keep_cells: bool,
+        merge_split: Option<f64>,
         field_thresh: Option<f64>,
         iso_thresh: Option<f64>,
         iso_smooth: Option<f64>,
@@ -380,6 +408,7 @@ impl HealpixTracker {
         max_disparity: Option<f64>,
         max_flow_mag: Option<f64>,
     ) -> PyResult<Self> {
+        check_overlap(merge_split)?;
         let d = Params::metric();
         let params = Params {
             field_thresh: field_thresh.unwrap_or(d.field_thresh),
@@ -399,12 +428,12 @@ impl HealpixTracker {
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let n = grid.len_cells();
         let inner = match dtype {
-            "float32" | "f4" => {
-                SphereInner::F32(SphereTracker::new(grid, levels, params, keep_cells))
-            }
-            "float64" | "f8" => {
-                SphereInner::F64(SphereTracker::new(grid, levels, params, keep_cells))
-            }
+            "float32" | "f4" => SphereInner::F32(
+                SphereTracker::new(grid, levels, params, keep_cells).merge_split(merge_split),
+            ),
+            "float64" | "f8" => SphereInner::F64(
+                SphereTracker::new(grid, levels, params, keep_cells).merge_split(merge_split),
+            ),
             other => {
                 return Err(PyValueError::new_err(format!(
                     "dtype must be float32 or float64, not {other}"
@@ -472,6 +501,13 @@ impl HealpixTracker {
             .collect();
         d.set_item("source", PyArray1::from_vec(py, source))?;
         d.set_item("isolated", PyArray1::from_vec(py, t.isolated))?;
+        if !t.split_from.is_empty() {
+            d.set_item("split_from", PyArray1::from_vec(py, link_ids(t.split_from)))?;
+            d.set_item(
+                "merged_into",
+                PyArray1::from_vec(py, link_ids(t.merged_into)),
+            )?;
+        }
         if !t.cells.is_empty() {
             let list = PyList::empty(py);
             for c in t.cells {

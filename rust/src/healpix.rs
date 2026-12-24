@@ -160,6 +160,16 @@ impl HealpixGrid {
         nested::center(self.depth, self.hash(i))
     }
 
+    /// Position of the cell that contains the point `p` (a unit vector), if
+    /// it is in the grid.
+    #[must_use]
+    pub fn index_at(&self, p: [f64; 3]) -> Option<usize> {
+        let [x, y, z] = p;
+        let lon = y.atan2(x).rem_euclid(std::f64::consts::TAU);
+        let lat = z.clamp(-1.0, 1.0).asin();
+        self.index_of(nested::hash(self.depth, lon, lat))
+    }
+
     /// Unit vector of the centre of cell `i`.
     #[must_use]
     pub fn unit_vector(&self, i: usize) -> [f64; 3] {

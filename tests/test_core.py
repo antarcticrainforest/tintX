@@ -144,6 +144,101 @@ def test_errors() -> None:
         RegularTracker(10, 10)
     with pytest.raises(ValueError, match="legacy"):
         _healpix(2, 2).tint.track("pr", legacy=True)
+    with pytest.raises(ValueError, match="overlap fraction"):
+        RegularTracker(10, 10, dy=1.0, dx=1.0, merge_split=1.5)
+    with pytest.raises(ValueError, match="overlap fraction"):
+        _healpix(2, 2).tint.track("pr", merge_split=0.0)
+
+
+def _boxes(
+    shape: tuple[int, int], boxes: list[tuple[int, int, int, int]]
+) -> np.ndarray:
+    frame = np.zeros(shape, "float32")
+    for r0, r1, c0, c1 in boxes:
+        frame[r0:r1, c0:c1] = 5.0
+    return frame
+
+
+def test_merge_split_regular() -> None:
+    """A box that splits and two boxes that merge are linked."""
+    import tintx  # noqa: F401
+
+    still = (22, 30, 10, 55)
+    frames = [
+        _boxes((30, 60), [(10, 20, 5, 17), (10, 20, 35, 40), (10, 20, 43, 48), still]),
+        _boxes((30, 60), [(10, 20, 5, 10), (10, 20, 12, 17), (10, 20, 35, 48), still]),
+        _boxes((30, 60), [(10, 20, 5, 10), (10, 20, 12, 17), (10, 20, 35, 48), still]),
+    ]
+    lat = np.linspace(-0.135, 0.135, 30)
+    lon = np.linspace(0, 0.54, 60)
+    ds = xr.Dataset(
+        {"pr": (("time", "lat", "lon"), np.stack(frames))},
+        coords={
+            "time": pd.date_range("2020", periods=3, freq="10min"),
+            "lat": lat,
+            "lon": lon,
+        },
+    )
+    params = {"field_thresh": 1.0, "min_size": 4.0}
+    tracks = ds.tint.track("pr", merge_split=True, **params).reset_index()
+    split = tracks[tracks.split_from.notna()]
+    merged = tracks[tracks.merged_into.notna()]
+    assert len(split) == len(merged) == 1
+    # the parent of the split is the track of the left box in scan 0
+    first = tracks[tracks.scan == 0]
+    left = first.loc[first.lon.idxmin(), "uid"]
+    assert split.iloc[0].scan == 1 and split.iloc[0].split_from == left
+    # a right box ends in scan 0 and merges into the track that goes on
+    m = merged.iloc[0]
+    assert m.scan == 0 and m.merged_into != m.uid
+    assert m.merged_into in set(tracks[tracks.scan == 2].uid)
+    assert not len(tracks[(tracks.uid == m.uid) & (tracks.scan > 0)])
+    # without the option: no columns
+    assert "split_from" not in ds.tint.track("pr", **params).columns
+    with pytest.raises(ValueError, match="engine='rust'"):
+        ds.tint.run("pr").get_tracks(engine="python", merge_split=True)
+
+
+def test_merge_split_healpix() -> None:
+    """The same on a HEALPix grid."""
+    import tintx  # noqa: F401
+    from tintx.core import _healpix_lonlat
+
+    depth = 7
+    lon, lat = _healpix_lonlat(depth, 12 * 4**depth)
+
+    def boxes(spans: list[tuple[float, float]]) -> np.ndarray:
+        inside = np.zeros(lon.shape, bool)
+        for a, b in spans:
+            inside |= (lon >= a) & (lon < b) & (abs(lat) < 5)
+        return np.where(inside, 5.0, 0.0).astype("float32")
+
+    frames = [
+        boxes([(10, 20), (40, 44), (46, 50)]),
+        boxes([(10, 14), (16, 20), (40, 50)]),
+    ]
+    ds = xr.Dataset(
+        {
+            "pr": (("time", "cell"), np.stack(frames)),
+            "crs": ((), 0, {"grid_mapping_name": "healpix", "refinement_level": depth}),
+        },
+        coords={
+            "cell": np.arange(lon.size, dtype="uint64"),
+            "time": pd.date_range("2020", periods=2, freq="h"),
+        },
+    )
+    tracks = ds.tint.track(
+        "pr",
+        merge_split=0.25,
+        field_thresh=1,
+        min_size=5000,
+        search_margin=400_000,
+        flow_margin=1_000_000,
+    )
+    assert tracks.split_from.notna().sum() == 1
+    assert tracks.merged_into.notna().sum() == 1
+    left = tracks[(tracks.scan == 0) & (tracks.lon < 30)].uid.item()
+    assert tracks[tracks.split_from.notna()].split_from.item() == left
 
 
 def test_healpix_grid_detection() -> None:

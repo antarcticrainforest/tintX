@@ -135,6 +135,23 @@ def cell_sizes(
     return dy, np.maximum(dx, 1e-3)
 
 
+def _add_links(df: pd.DataFrame, table: dict[str, Any]) -> None:
+    """Add the merge/split columns as nullable integers (missing: no link)."""
+    for key in ("split_from", "merged_into"):
+        if key in table:
+            ids = np.asarray(table[key], dtype="int64")
+            df[key] = pd.arrays.IntegerArray(ids, ids < 0)
+
+
+def _overlap(merge_split: bool | float) -> float | None:
+    """Minimum overlap fraction of the merge/split option, ``None`` for off."""
+    if merge_split is True:
+        return 0.25
+    if merge_split is False or merge_split is None:
+        return None
+    return float(merge_split)
+
+
 def _seconds(time: Any) -> float:
     """Seconds since 1970 of a numpy, pandas or cftime time."""
     if isinstance(time, np.ndarray):
@@ -195,6 +212,11 @@ class RegularTracker:
         ``"float32"`` or ``"float64"``: frames are converted to it.
     outlines:
         Compute the outline of every object (``geometry`` column).
+    merge_split:
+        Find merges and splits (TITAN style, see :doc:`the algorithm
+        <algorithm>`): ``True`` or the minimum overlap fraction (``True``
+        means 0.25). Adds the columns ``split_from`` and ``merged_into``
+        (uid of the other track, missing for none).
     **params:
         Tuning parameters (``field_thresh``, ``iso_thresh``, ``iso_smooth``,
         ``min_size``, ``search_margin``, ``flow_margin``, ``max_disparity``,
@@ -236,6 +258,7 @@ class RegularTracker:
         levels: int = 1,
         dtype: str = "float32",
         outlines: bool = False,
+        merge_split: bool | float = False,
         **params: float,
     ) -> None:
         self.shape = (int(rows), int(cols))
@@ -265,6 +288,7 @@ class RegularTracker:
             levels=self.levels,
             dtype=self.dtype.name,
             outlines=outlines,
+            merge_split=_overlap(merge_split),
             **spacing,
             **{k.lower(): float(v) for k, v in params.items()},
         )
@@ -333,6 +357,7 @@ class RegularTracker:
         df["time"] = [self._times.get(s, s) for s in t["time"]]
         if "outlines" in t and len(t["outlines"]) and t["outlines"][0] is not None:
             df["outlines"] = t["outlines"]
+        _add_links(df, t)
         return df
 
     def finish(self) -> pd.DataFrame:
@@ -371,6 +396,11 @@ class HealpixTracker:
         ``"float32"`` or ``"float64"``.
     keep_cells:
         List the cells of every object (``cells`` column).
+    merge_split:
+        Find merges and splits: ``True`` or the minimum overlap fraction
+        (``True`` means 0.25). The cells of an object are moved by its
+        predicted velocity before the overlap with the next frame is
+        counted. Adds the columns ``split_from`` and ``merged_into``.
     **params:
         ``field_thresh``, ``iso_thresh``, ``iso_smooth`` (cells),
         ``min_size`` (km²), ``search_margin`` (m), ``flow_margin`` (m),
@@ -403,6 +433,7 @@ class HealpixTracker:
         levels: int = 1,
         dtype: str = "float32",
         keep_cells: bool = False,
+        merge_split: bool | float = False,
         **params: float,
     ) -> None:
         self.depth = int(depth)
@@ -414,6 +445,7 @@ class HealpixTracker:
             levels=self.levels,
             dtype=self.dtype.name,
             keep_cells=keep_cells,
+            merge_split=_overlap(merge_split),
             **{k.lower(): float(v) for k, v in params.items()},
         )
         self._times: dict[float, Any] = {}
@@ -465,6 +497,7 @@ class HealpixTracker:
         df["motion"] = pd.Categorical.from_codes(
             t["source"] + 1, ["last", "none", "own", "ambient"]
         )
+        _add_links(df, t)
         if "cells" in t:
             df["cells"] = t["cells"]
         self._parts.append(df)

@@ -235,6 +235,7 @@ class RunDirectory(Cell_tracks):
         *,
         legacy: bool = False,
         engine: str = "rust",
+        merge_split: bool | float = False,
         **tracking_parameters: float,
     ) -> int:
         """Apply the ``tint`` tracking algorithm.
@@ -266,6 +267,12 @@ class RunDirectory(Cell_tracks):
         engine: str, default: "rust"
             ``"rust"`` for the Rust core, ``"python"`` for the old pure
             Python implementation (always legacy, slow).
+        merge_split: bool or float, default: False
+            Find merges and splits of tracks (TITAN style): ``True`` or the
+            minimum overlap fraction (``True`` means 0.25). Adds the columns
+            ``split_from`` (on the first row of a track that split off
+            another) and ``merged_into`` (on the last row of a track that
+            merged into another), with the uid of the other track.
         **tracking_parameters: float
             Overwrite the tint tracking parameters with these values for this
             specific tracking. The defaults will be restored afterwards.
@@ -309,11 +316,13 @@ class RunDirectory(Cell_tracks):
         """
         if engine not in ("rust", "python"):
             raise ValueError(f"engine must be 'rust' or 'python', not {engine!r}")
+        if merge_split and engine == "python":
+            raise ValueError("merge_split needs engine='rust'")
         if engine == "rust":
             with set_config(**tracking_parameters) as cfg:
                 parameters = cfg.config.copy()
             return self._get_tracks_rust(
-                parameters, tracking_parameters, legacy, flush, leave_bar
+                parameters, tracking_parameters, legacy, flush, leave_bar, merge_split
             )
         if flush:
             self.reset_tracks()
@@ -337,6 +346,7 @@ class RunDirectory(Cell_tracks):
         legacy: bool,
         flush: bool,
         leave_bar: bool,
+        merge_split: bool | float = False,
     ) -> int:
         """Track with the Rust core and store the tracks DataFrame."""
         import numpy as np
@@ -373,6 +383,7 @@ class RunDirectory(Cell_tracks):
             levels=levels,
             dtype=dtype,
             outlines=True,
+            merge_split=merge_split,
             **spacing,
             **params,
         )
@@ -421,7 +432,13 @@ class RunDirectory(Cell_tracks):
                 if "outlines" in table
                 else None,
             }
-        ).set_index(["scan", "uid"])
+        )
+        for key in ("split_from", "merged_into"):
+            if key in table:
+                none = table[key].isna().to_numpy()
+                other = table[key].fillna(0).to_numpy("int64") + offset_uid
+                new[key] = np.where(none, None, other.astype(str))
+        new = new.set_index(["scan", "uid"])
         if flush or not len(self._tracks):
             self._tracks = new
         else:
