@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import timedelta
 from functools import partial
-from typing import Any, Iterator, Optional, Union
+from typing import Any, ClassVar
 
 import matplotlib as mpl
 import numpy as np
@@ -22,8 +23,16 @@ from .types import GridType
 
 
 class Tracer:
-    colors = ["m", "r", "lime", "darkorange", "k", "b", "darkgreen", "yellow"]
-    colors.reverse()
+    colors: ClassVar[list[str]] = [
+        "yellow",
+        "darkgreen",
+        "b",
+        "k",
+        "darkorange",
+        "lime",
+        "r",
+        "m",
+    ]
 
     def __init__(self, tobj: Cell_tracks) -> None:
         self.tobj = tobj
@@ -53,10 +62,10 @@ class Tracer:
 
 
 def _get_axes(
-    X: Union[np.ndarray, xr.DataArray],
-    Y: Union[np.ndarray, xr.DataArray],
-    ax: Optional[GeoAxesSubplot],
-    **kwargs: Union[float, int, str],
+    X: np.ndarray | xr.DataArray,
+    Y: np.ndarray | xr.DataArray,
+    ax: GeoAxesSubplot | None,
+    **kwargs: float | int | str,
 ) -> GeoAxesSubplot:
     if ax is None:
         fig = plt.figure(figsize=(10, 8))
@@ -86,14 +95,14 @@ def full_domain(
     grids: Iterator[GridType],
     vmin: float = 0.01,
     vmax: float = 15,
-    ax: Optional[GeoAxesSubplot] = None,
-    cmap: Union[str, mpl.colors.Colormap] = "Blues",
-    alt: Optional[float] = None,
+    ax: GeoAxesSubplot | None = None,
+    cmap: str | mpl.colors.Colormap = "Blues",
+    alt: float | None = None,
     fps: float = 5,
     isolated_only: bool = False,
     tracers: bool = False,
     dt: float = 0,
-    plot_style: Optional[dict[str, Union[float, int, str]]] = None,
+    plot_style: dict[str, float | int | str] | None = None,
 ) -> GeoAxesSubplot:
     alt = alt or tobj.params["GS_ALT"]
     plot_style = plot_style or {}
@@ -164,16 +173,16 @@ def full_domain(
 
 def plot_traj(
     traj: pd.DataFrame,
-    X: Union[np.ndarray, xr.DataArray],
-    Y: Union[np.ndarray, xr.DataArray],
+    X: np.ndarray | xr.DataArray,
+    Y: np.ndarray | xr.DataArray,
     label: bool = False,
-    ax: Optional[GeoAxesSubplot] = None,
-    uids: Optional[list[str]] = None,
+    ax: GeoAxesSubplot | None = None,
+    uids: list[str] | None = None,
     mintrace: int = 2,
     size: int = 50,
     thresh: float = -1.0,
-    color: Optional[str] = None,
-    plot_style: Optional[dict[str, Union[float, int, str]]] = None,
+    color: str | None = None,
+    plot_style: dict[str, float | int | str] | None = None,
 ) -> GeoAxesSubplot:
     """This code is a fork of plot_traj method in the plot module from the
     trackpy project see http://soft-matter.github.io/trackpy fro more details
@@ -210,7 +219,6 @@ def plot_traj(
     Axes object
 
     """
-
     plot_style = plot_style or {}
     _plot_style = dict(linewidth=1)
     resolution = plot_style.pop("resolution", "10m")
@@ -228,7 +236,7 @@ def plot_traj(
     if uids is None:
         uid = np.unique(x.index.get_level_values("uid")).astype(np.int32)
         uid.sort()
-        uids = uid.astype(str)
+        uids = [str(u) for u in uid]
 
     for particle in uids:
         x1 = x[:, particle].values
@@ -251,7 +259,7 @@ def plot_traj(
                     cx, cy = proj.transform_point(x1[0], y1[0], proj)
                     dx, dy = 0, 0
                 ax.annotate(
-                    "%s" % str(particle),
+                    str(particle),
                     xy=(cx, cy),
                     xytext=(cx + dx, cy + dy),
                     fontsize=16,

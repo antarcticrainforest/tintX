@@ -1,5 +1,4 @@
-"""
-tint.grid_utils
+"""tint.grid_utils
 ===============
 
 Tools for pulling data from reading data.
@@ -8,8 +7,6 @@ Tools for pulling data from reading data.
 """
 
 from __future__ import annotations
-
-from typing import Union
 
 import cftime
 import numpy as np
@@ -21,7 +18,7 @@ from .types import ConfigType, GridType
 
 def parse_grid_datetime(
     grid_obj: GridType,
-) -> Union[np.datetime64, cftime.datetime]:
+) -> np.datetime64 | cftime.datetime:
     """Obtains datetime object from the data dictionary."""
     return grid_obj.time
 
@@ -38,24 +35,23 @@ def get_radar_info(radar: tuple[float, float]) -> dict[str, float]:
 
 
 def get_grid_alt(
-    grid_size: tuple[float, float], alt_meters: Union[float, int] = 1500.0
+    grid_size: tuple[float, float], alt_meters: float | int = 1500.0
 ) -> int:
     """Returns z-index closest to alt_meters."""
     return int(np.round(alt_meters / grid_size[0]))
 
 
-def get_vert_projection(
-    grid: np.ndarray, thresh: Union[float, int] = 40
-) -> np.ndarray:
+def get_vert_projection(grid: np.ndarray, thresh: float | int = 40) -> np.ndarray:
     """Returns boolean vertical projection from grid."""
     return np.any(grid > thresh, axis=0)
 
 
 def get_filtered_frame(
-    grid: np.ndarray, min_size: float, thresh: Union[int, float]
+    grid: np.ndarray, min_size: float, thresh: int | float
 ) -> np.ndarray:
     """Returns a labeled frame from gridded radar data. Smaller objects
-    are removed and the rest are labeled."""
+    are removed and the rest are labeled.
+    """
     echo_height = get_vert_projection(grid, thresh)
     labeled_echo = ndimage.label(echo_height)[0]
     frame = clear_small_echoes(labeled_echo, min_size)

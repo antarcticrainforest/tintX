@@ -1,14 +1,14 @@
-"""
-tint.matching
+"""tint.matching
 =============
 
 Functions for object matching between adjacent radar scans.
 
 """
+
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Optional, Union, cast, overload
+from typing import cast, overload
 
 import numpy as np
 import pandas as pd
@@ -31,29 +31,27 @@ def euclidean_dist(vec1: np.ndarray, vec2: np.ndarray) -> float:
 
 
 @overload
-def get_size_change(size1: float, size2: float) -> float:
-    ...  # pragma: no cover
+def get_size_change(size1: float, size2: float) -> float: ...  # pragma: no cover
 
 
 @overload
 def get_size_change(
-    size1: Union[float, np.ndarray], size2: np.ndarray
-) -> np.ndarray:
-    ...  # pragma: no cover
+    size1: float | np.ndarray, size2: np.ndarray
+) -> np.ndarray: ...  # pragma: no cover
 
 
 @overload
 def get_size_change(
-    size1: np.ndarray, size2: Union[float, np.ndarray]
-) -> np.ndarray:
-    ...  # pragma: no cover
+    size1: np.ndarray, size2: float | np.ndarray
+) -> np.ndarray: ...  # pragma: no cover
 
 
 def get_size_change(
-    size1: Union[np.ndarray, float], size2: Union[np.ndarray, float]
-) -> Union[np.ndarray, float]:
+    size1: np.ndarray | float, size2: np.ndarray | float
+) -> np.ndarray | float:
     """Returns change in size of an echo as the ratio of the larger size to
-    the smaller, minus 1."""
+    the smaller, minus 1.
+    """
     if (size1 < 5) and (size2 < 5):
         return 0
     elif size1 >= size2:
@@ -79,13 +77,12 @@ def shifts_disagree(
     shift1: float, shift2: float, record: Record, params: ConfigType
 ) -> bool:
     """Returns True if shift disparity greater than MAX_SHIFT_DISP
-    parameter."""
+    parameter.
+    """
     shift_1 = shift1 * record.grid_size[1:]
     shift_2 = shift2 * record.grid_size[1:]
     shift_disparity = euclidean_dist(shift_1, shift_2)
-    interval = get_interval(
-        cast(Union[timedelta, np.timedelta64], record.interval)
-    )
+    interval = get_interval(cast(timedelta | np.timedelta64, record.interval))
     return shift_disparity / interval > params["MAX_SHIFT_DISP"]
 
 
@@ -93,9 +90,7 @@ def clip_shift(shift: float, record: Record, params: ConfigType) -> float:
     """Clips shift according to MAX_FLOW_MAG paramter."""
     shift_meters = shift * record.grid_size[1:]
     shift_mag = np.linalg.norm(shift_meters)
-    interval = get_interval(
-        cast(Union[timedelta, np.timedelta64], record.interval)
-    )
+    interval = get_interval(cast(timedelta | np.timedelta64, record.interval))
     velocity = shift_mag / interval
 
     unit = shift_meters / shift_mag
@@ -108,7 +103,7 @@ def clip_shift(shift: float, record: Record, params: ConfigType) -> float:
 
 def correct_shift(
     local_shift: float,
-    current_objects: Optional[pd.DataFrame],
+    current_objects: pd.DataFrame | None,
     obj_id1: float,
     global_shift: float,
     record: Record,
@@ -119,7 +114,8 @@ def correct_shift(
     the global_shift vector for that timestep. Corrects accordingly.
     Note: At the time of this function call, current_objects has not yet been
     updated for the current frame1 and frame2, so the id2s in current_objects
-    correspond to the objects in the current frame1."""
+    correspond to the objects in the current frame1.
+    """
     global_shift = clip_shift(global_shift, record, params)
 
     if current_objects is None:
@@ -154,9 +150,7 @@ def correct_shift(
     corrected_shift = np.round(corrected_shift, 2)
 
     record.count_case(case)
-    record.record_shift(
-        corrected_shift, global_shift, last_heads, local_shift, case
-    )
+    record.record_shift(corrected_shift, global_shift, last_heads, local_shift, case)
     return corrected_shift
 
 
@@ -167,7 +161,8 @@ def predict_search_extent(
     grid_size: np.ndarray,
 ) -> SearchPredictType:
     """Predicts search extent/region for the object in image2 given
-    the image shift."""
+    the image shift.
+    """
     shifted_center = obj1_extent["obj_center"] + shift
     search_radius_r = params["SEARCH_MARGIN"] / grid_size[1]
     search_radius_c = params["SEARCH_MARGIN"] / grid_size[2]
@@ -193,7 +188,8 @@ def check_search_box(
     search_box: SearchPredictType, img_dims: tuple[int, ...]
 ) -> SearchPredictType:
     """Checks if search_box is within the boundaries of the frame. Clips to
-    edges of frame if out of bounds. Marks as invalid if too small."""
+    edges of frame if out of bounds. Marks as invalid if too small.
+    """
     if search_box["x1"] < 0:
         search_box["x1"] = 0
     if search_box["y1"] < 0:
@@ -256,7 +252,8 @@ def save_obj_match(
     params: ConfigType,
 ) -> np.ndarray:
     """Saves disparity values in obj_match matrix. If disparity is greater than
-    MAX_DISPARITY, saves a large number."""
+    MAX_DISPARITY, saves a large number.
+    """
     disparity[disparity > params["MAX_DISPARITY"]] = LARGE_NUM
     if np.max(obj_found) > 0:
         obj_found = obj_found[obj_found > 0]
@@ -270,12 +267,13 @@ def locate_all_objects(
     image1: np.ndarray,
     image2: np.ndarray,
     global_shift: float,
-    current_objects: Optional[pd.DataFrame],
+    current_objects: pd.DataFrame | None,
     record: Record,
     params: ConfigType,
-) -> Optional[np.ndarray]:
+) -> np.ndarray | None:
     """Matches all the objects in image1 to objects in image2. This is the
-    main function called on a pair of images."""
+    main function called on a pair of images.
+    """
     nobj1 = np.max(image1)
     nobj2 = np.max(image2)
 
@@ -286,9 +284,7 @@ def locate_all_objects(
 
     for obj_id1 in np.arange(nobj1) + 1:
         obj1_extent = get_obj_extent(image1, obj_id1)
-        shift = get_ambient_flow(
-            obj1_extent, image1, image2, params, record.grid_size
-        )
+        shift = get_ambient_flow(obj1_extent, image1, image2, params, record.grid_size)
         if shift is None:
             record.count_case(5)
             shift = global_shift
@@ -297,22 +293,19 @@ def locate_all_objects(
             shift, current_objects, obj_id1, global_shift, record, params
         )
 
-        search_box = predict_search_extent(
-            obj1_extent, shift, params, record.grid_size
-        )
+        search_box = predict_search_extent(obj1_extent, shift, params, record.grid_size)
         search_box = check_search_box(search_box, image2.shape)
         objs_found = find_objects(search_box, image2)
         disparity = get_disparity_all(objs_found, image2, search_box, obj1_extent)
-        obj_match = save_obj_match(
-            obj_id1, objs_found, disparity, obj_match, params
-        )
+        obj_match = save_obj_match(obj_id1, objs_found, disparity, obj_match, params)
     return obj_match
 
 
 def match_pairs(obj_match: np.ndarray, params: ConfigType) -> np.ndarray:
     """Matches objects into pairs given a disparity matrix and removes
     bad matches. Bad matches have a disparity greater than the maximum
-    threshold."""
+    threshold.
+    """
     pairs = optimize.linear_sum_assignment(obj_match)
 
     for id1 in pairs[0]:
@@ -327,12 +320,13 @@ def get_pairs(
     image1: np.ndarray,
     image2: np.ndarray,
     global_shift: float,
-    current_objects: Optional[dict[str, np.ndarray]],
+    current_objects: dict[str, np.ndarray] | None,
     record: Record,
     params: ConfigType,
-) -> Optional[np.ndarray]:
+) -> np.ndarray | None:
     """Given two images, this function identifies the matching objects and
-    pairs them appropriately. See disparity function."""
+    pairs them appropriately. See disparity function.
+    """
     nobj1 = np.max(image1)
     nobj2 = np.max(image2)
 

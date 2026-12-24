@@ -1,13 +1,15 @@
 """The :class:`RunDirectory` class is a convenience class to  access and apply
-the tint tracking algorithm."""
+the tint tracking algorithm.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import warnings
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterator, Optional, Union
+from typing import Any, ClassVar
 
 import geopandas as gpd
 import matplotlib as mpl
@@ -16,7 +18,6 @@ import pyproj
 import xarray as xr
 from cartopy.crs import AzimuthalEquidistant, Projection
 from cartopy.mpl.geoaxes import GeoAxesSubplot
-from matplotlib import pyplot as plt
 from shapely import wkt
 from tqdm.auto import tqdm
 
@@ -39,8 +40,7 @@ units (the margins are at least these, see :class:`tintx.core.RegularTracker`)."
 
 
 class RunDirectory(Cell_tracks):
-    """
-    Create an :class:`RunDirectory` object from a given xarray dataset.
+    """Create an :class:`RunDirectory` object from a given xarray dataset.
 
     The :class:`RunDirectory` object gathers all necessary information of
     data that is stored in a ``xarray`` dataset. Once loaded the most
@@ -60,40 +60,48 @@ class RunDirectory(Cell_tracks):
     time_coord: str, default: time
         Name of the time variable.
 
-    Example
-    -------
-    .. execute_code::
-        :hide_headers:
+    Examples
+    --------
+    The sample data of the repository are in ``docs/source/_static/data``
+    (``data_dir`` below):
 
-        import os
-        import xarray
-        from tintx import RunDirectory
-        files = os.path.join(os.environ["FILE_PATH"], "CMORPH*.nc")
-        dset = xarray.open_mfdataset(files, combine="by_coords")
-        run = RunDirectory(dset.isel(time=slice(10, 150)), "prcip")
+    >>> import xarray as xr
+    >>> from tintx import RunDirectory
+    >>> dset = xr.open_dataset(data_dir / "CPOL_radar.nc")
+    >>> run = RunDirectory(dset, "radar_estimated_rain_rate",
+    ...                    x_coord="longitude", y_coord="latitude")
+    >>> run.var_name, str(run.start), str(run.end)
+    ('radar_estimated_rain_rate', '2006-11-16 00:00:00', '2006-11-16 23:50:00')
+
+    A data array works as well, if the coordinates are attached to it:
+
+    >>> rain = dset.set_coords(["longitude", "latitude"]).radar_estimated_rain_rate
+    >>> run = RunDirectory(rain, "rain",
+    ...                    x_coord="longitude", y_coord="latitude")
+    >>> list(run.data.data_vars)
+    ['rain']
 
     """
 
-    _files: Union[str, list[str]] = ""
-    _parameters: dict[str, dict[str, float]] = {}
+    _files: str | list[str] = ""
+    _parameters: ClassVar[dict[str, dict[str, float]]] = {}
     """Nested dict of tracking parameters that are saved to file."""
 
     @classmethod
     def from_files(
         cls,
-        input_files: Union[Path, str, list[str], list[Path], Iterator[Path]],
+        input_files: Path | str | list[str] | list[Path] | Iterator[Path],
         var_name: str,
         *,
         x_coord: str = "lon",
         y_coord: str = "lat",
         time_coord: str = "time",
-        start: Optional[Union[str, datetime, pd.Timestamp]] = None,
-        end: Optional[Union[str, datetime, pd.Timestamp]] = None,
-        crs: Union[str, pyproj.CRS, Projection] = "epsg:4326",
+        start: str | datetime | pd.Timestamp | None = None,
+        end: str | datetime | pd.Timestamp | None = None,
+        crs: str | pyproj.CRS | Projection = "epsg:4326",
         **kwargs: Any,
     ) -> RunDirectory:
-        """
-        Create a :class:`RunDirectory` object from input file(s)/directory.
+        """Create a :class:`RunDirectory` object from input file(s)/directory.
 
         The :class:`RunDirectory` object gathers all necessary information of
         the data that is stored in the run directory. Once loaded the most
@@ -102,7 +110,7 @@ class RunDirectory(Cell_tracks):
 
         Parameters
         ----------
-        inp_files: os.PathLike, list[os.PathLike]
+        input_files: os.PathLike, list[os.PathLike]
             Input filenames or directory that is opened.
         var_name: str
             Name of the variable that is tracked
@@ -114,7 +122,7 @@ class RunDirectory(Cell_tracks):
             time step in the data is considered.
         x_coord: str (default: lon)
             The name of the longitude vector/array, can be 1D or 2D
-        x_coord: str (default: lat)
+        y_coord: str (default: lat)
             The name of the latitude vector/array, can be 1D or 2D
         time_coord: str, default: time
             The name of the time variable
@@ -127,23 +135,31 @@ class RunDirectory(Cell_tracks):
             Additional keyword arguments that are passed to open the dataset
             with xarray
 
-        Example
-        -------
-        .. execute_code::
-            :hide_headers:
+        Examples
+        --------
+        Open five half-hourly CMORPH files:
 
-            import os
-            from tintx import RunDirectory
-            run = RunDirectory.from_files(
-                os.path.join(os.environ["FILE_PATH"], "CMORPH*.nc"),
-                "cmorph"
-            )
+        >>> from tintx import RunDirectory
+        >>> run = RunDirectory.from_files(data_dir / "CMORPH*.nc", "cmorph",
+        ...                               start="2020-01-25T00:00",
+        ...                               end="2020-01-25T02:00")
+        >>> run.data.sizes["time"]
+        5
+
+        Keyword arguments go to :func:`xarray.open_mfdataset`:
+
+        >>> run = RunDirectory.from_files(data_dir / "CPOL_radar.nc",
+        ...                               "radar_estimated_rain_rate",
+        ...                               x_coord="longitude", y_coord="latitude",
+        ...                               chunks={"time": 24})
+        >>> run.data.radar_estimated_rain_rate.data.chunksize[0]
+        24
 
         """
-        defaults: dict[str, Union[str, bool]] = dict(
+        defaults: dict[str, str | bool] = dict(
             combine="by_coords",
         )
-        _files: Union[str, list[str]] = ""
+        _files: str | list[str] = ""
         if isinstance(input_files, (str, Path)):
             _files = str(input_files)
         else:
@@ -173,14 +189,14 @@ class RunDirectory(Cell_tracks):
 
     def __init__(
         self,
-        dataset: Union[xr.Dataset, xr.DataArray],
+        dataset: xr.Dataset | xr.DataArray,
         var_name: str,
         *,
         time_coord: str = "time",
         x_coord: str = "lon",
         y_coord: str = "lat",
-        crs: Union[str, pyproj.CRS, Projection] = "epsg:4326",
-        _files: Union[list[str], str] = "",
+        crs: str | pyproj.CRS | Projection = "epsg:4326",
+        _files: list[str] | str = "",
     ) -> None:
         if isinstance(dataset, xr.DataArray):
             self.data = xr.Dataset({var_name: dataset})
@@ -202,7 +218,7 @@ class RunDirectory(Cell_tracks):
             self.crs = pyproj.CRS(crs).to_wkt()
         else:
             raise TypeError(
-                "crs parameter must be a string or pyproj/cartopy " "projection"
+                "crs parameter must be a string or pyproj/cartopy projection"
             )
         self._metadata_reader = MetaData(
             self.data,
@@ -213,7 +229,7 @@ class RunDirectory(Cell_tracks):
 
     def get_tracks(
         self,
-        centre: Optional[tuple[float, float]] = None,
+        centre: tuple[float, float] | None = None,
         leave_bar: bool = True,
         flush: bool = True,
         *,
@@ -256,7 +272,7 @@ class RunDirectory(Cell_tracks):
             See :py:mod:`tintx.config` for details
 
 
-        See also
+        See Also
         --------
         :py:mod:`tintx.config`
 
@@ -264,21 +280,31 @@ class RunDirectory(Cell_tracks):
         -------
         int: Number of unique cells identified by the tracking
 
-        Example
-        -------
-        .. execute_code::
-            :hide_headers:
+        Examples
+        --------
+        Track the CPOL rain rates: objects above 1 mm/h and at least 20 km²
+        (``legacy=False``, the default, uses true units):
 
-            import os
-            import xarray
-            from tintx import RunDirectory
-            files = os.path.join(os.environ["FILE_PATH"], "CPOL*.nc")
-            dset = xarray.open_mfdataset(files, combine="by_coords")
-            run = RunDirectory(dset,
-                               "radar_estimated_rain_rate",
-                               x_coord="longitude",
-                               y_coord="latitude")
-            num_cells = run.get_tracks(field_thresh=0.01)
+        >>> import xarray as xr
+        >>> from tintx import RunDirectory
+        >>> dset = xr.open_dataset(data_dir / "CPOL_radar.nc")
+        >>> run = RunDirectory(dset, "radar_estimated_rain_rate",
+        ...                    x_coord="longitude", y_coord="latitude")
+        >>> run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
+        255
+        >>> len(run.tracks), int(run.tracks.groupby(level="uid").size().max())
+        (769, 17)
+
+        The parameters used are kept with the tracks:
+
+        >>> params = run.get_parameters()
+        >>> params["MIN_SIZE"], round(params["SEARCH_MARGIN"])
+        (20.0, 10000)
+
+        The results of tintX before the Rust core (``min_size`` in cells):
+
+        >>> run.get_tracks(field_thresh=1, min_size=2, legacy=True, leave_bar=False)
+        414
 
         """
         if engine not in ("rust", "python"):
@@ -429,7 +455,7 @@ class RunDirectory(Cell_tracks):
         else:
             return self._tracks
 
-    def save_tracks(self, output: Union[str, Path]) -> None:
+    def save_tracks(self, output: str | Path) -> None:
         """Save tracked data to hdf5 table.
 
         Parameters
@@ -437,26 +463,22 @@ class RunDirectory(Cell_tracks):
         output: Path, str
             Filename where the output will be saved to.
 
-        Example
-        -------
-        .. execute_code::
-            :hide_headers:
-
-            import os
-            import xarray
-            from tintx import RunDirectory
-            files = os.path.join(os.environ["FILE_PATH"], "CPOL*.nc")
-            dset = xarray.open_mfdataset(files, combine="by_coords")
-            run = RunDirectory(dset,
-                               "radar_estimated_rain_rate",
-                               x_coord="longitude",
-                               y_coord="latitude")
-            num_cells = run.get_tracks(field_thresh=0.01)
-            run.save_tracks("/tmp/output.hdf5")
+        Examples
+        --------
+        >>> import xarray as xr
+        >>> from tintx import RunDirectory
+        >>> run = RunDirectory(xr.open_dataset(data_dir / "CPOL_radar.nc"),
+        ...                    "radar_estimated_rain_rate",
+        ...                    x_coord="longitude", y_coord="latitude")
+        >>> _ = run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
+        >>> run.save_tracks(tmp_path / "tracks.h5")
+        >>> (tmp_path / "tracks.h5").is_file()
+        True
 
         See Also
         --------
         :class:`from_dataframe`
+
         """
         output = Path(output).expanduser().absolute()
         metadata = self._metadata.copy()
@@ -472,7 +494,7 @@ class RunDirectory(Cell_tracks):
                 if "geometry" in tracks.columns:
                     tracks["geometry"] = self.tracks.geometry.map(str)
                     metadata["crs"] = self.crs
-                hdf5.put("tintx_tracks", tracks)
+                hdf5.put("tintx_tracks", tracks, track_times=False)
                 self._metadata_reader.save(hdf5)
             table = hdf5.get_storer("tintx_tracks")
             table.attrs.track_meta = metadata
@@ -480,7 +502,7 @@ class RunDirectory(Cell_tracks):
 
     @classmethod
     def from_dataframe(
-        cls, track_file: Union[str, Path], dataset: Optional[xr.Dataset] = None
+        cls, track_file: str | Path, dataset: xr.Dataset | None = None
     ) -> RunDirectory:
         """Create an instance of the :class:`RunDirectory` class from tintx tracks.
 
@@ -494,37 +516,29 @@ class RunDirectory(Cell_tracks):
             Note: this only works if the previous instance of the tracking
             class was instanciated with the :class:`from_files` method.
 
-        .. note::
-        If the dataset can't be opened an empty data set will be created
-        instead.
+            If the dataset can't be opened an empty data set is created
+            instead.
 
-        Example
-        -------
-        .. execute_code::
-            :hide_code:
-            :hide_headers:
+        Examples
+        --------
+        Save tracks and load them again, with the data:
 
-            from pathlib import Path
-            if not Path("/tmp/output.hdf5").is_file():
-                from tintx import RunDirectory
-                run = RunDirectory.from_files(
-                    os.path.join(os.environ["FILE_PATH"], "CPOL*.nc"),
-                    "radar_estimated_rain_rate", x_coord="x", y_coord="y"
-                )
-                run.get_tracks(min_size=4, field_thresh=0.1)
-                run.save_tracks("/tmp/output.hdf5")
-                run = RunDirectory.from_dataframe("/tmp/output.hdf5")
-
-        ::
-
-            from tintx import RunDirectory
-            run = RunDirectory.from_dataframe("/tmp/output.hdf5")
+        >>> import xarray as xr
+        >>> from tintx import RunDirectory
+        >>> dset = xr.open_dataset(data_dir / "CPOL_radar.nc")
+        >>> run = RunDirectory(dset, "radar_estimated_rain_rate",
+        ...                    x_coord="longitude", y_coord="latitude")
+        >>> _ = run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
+        >>> run.save_tracks(tmp_path / "tracks.h5")
+        >>> loaded = RunDirectory.from_dataframe(tmp_path / "tracks.h5", dset)
+        >>> len(loaded.tracks), loaded.get_parameters()["MIN_SIZE"]
+        (769, 20.0)
 
         See Also
         --------
         :class:`save_tracks`
-        """
 
+        """
         track_file = Path(track_file).expanduser().absolute()
         with pd.HDFStore(track_file) as hdf5:
             tracks = pd.read_hdf(hdf5, "tintx_tracks")
@@ -550,7 +564,8 @@ class RunDirectory(Cell_tracks):
         except Exception as error:
             warnings.warn(
                 "Could not access original data, creating empty dataset "
-                f"the reason for the failure was:\n{error}"
+                f"the reason for the failure was:\n{error}",
+                stacklevel=2,
             )
             cls_instance = cls(coord_dataset, var_name, **metadata)
         cls_instance._metadata[cls_instance._track_hash()] = parameters
@@ -563,7 +578,7 @@ class RunDirectory(Cell_tracks):
         cls_instance.reset_tracks(tracks)
         return cls_instance
 
-    def get_parameters(self, tracks: Optional[pd.DataFrame] = None) -> dict[str, float]:
+    def get_parameters(self, tracks: pd.DataFrame | None = None) -> dict[str, float]:
         """Get the parameters of given cell tracks.
 
         Parameters
@@ -581,30 +596,19 @@ class RunDirectory(Cell_tracks):
         ValueError: if no parameters matching the input tracks ``DataFrame``
                     could be found.
 
-        Example
-        -------
-        .. execute_code::
-            :hide_code:
-            :hide_headers:
+        Examples
+        --------
+        >>> import xarray as xr
+        >>> from tintx import RunDirectory
+        >>> run = RunDirectory(xr.open_dataset(data_dir / "CPOL_radar.nc"),
+        ...                    "radar_estimated_rain_rate",
+        ...                    x_coord="longitude", y_coord="latitude")
+        >>> _ = run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
+        >>> params = run.get_parameters()
+        >>> params["FIELD_THRESH"], params["LEGACY"]
+        (1.0, 0.0)
 
-            from pathlib import Path
-            if not Path("/tmp/output.hdf5").is_file():
-                from tintx import RunDirectory
-                run = RunDirectory.from_files(
-                    os.path.join(os.environ["FILE_PATH"], "CPOL*.nc"),
-                    "radar_estimated_rain_rate", x_coord="x", y_coord="y"
-                )
-                run.get_tracks(min_size=4, field_thresh=0.1)
-                run.save_tracks("/tmp/output.hdf5")
-                parameters = run.get_parameters()
-
-        ::
-
-            from tintx import RunDirectory
-            run = RunDirectory.from_dataframe("/tmp/output.hdf5")
-            parameters = run.get_parameters()
         """
-
         try:
             return self._parameters[self._track_hash(tracks)]
         except KeyError as error:
@@ -612,7 +616,7 @@ class RunDirectory(Cell_tracks):
                 "Could not retrieve parameters for given tracks"
             ) from error
 
-    def _track_hash(self, tracks: Optional[pd.DataFrame] = None) -> str:
+    def _track_hash(self, tracks: pd.DataFrame | None = None) -> str:
         if tracks is None:
             tracks = self._tracks
         df_hash = hashlib.sha512(tracks.to_string().encode("utf-8"))
@@ -629,7 +633,7 @@ class RunDirectory(Cell_tracks):
             end=str(self.end),
         )
 
-    def reset_tracks(self, tracks: Optional[pd.DataFrame] = None) -> None:
+    def reset_tracks(self, tracks: pd.DataFrame | None = None) -> None:
         """Override the tack data with a given DataFrame.
 
         Parameters
@@ -638,24 +642,20 @@ class RunDirectory(Cell_tracks):
             Tracking information used to override the current tarcks.
             If None (default) an empty DataFrame will be used.
 
-        Example
-        -------
-        .. execute_code::
-            :hide_headers:
+        Examples
+        --------
+        >>> import xarray as xr
+        >>> from tintx import RunDirectory
+        >>> run = RunDirectory(xr.open_dataset(data_dir / "CPOL_radar.nc"),
+        ...                    "radar_estimated_rain_rate",
+        ...                    x_coord="longitude", y_coord="latitude")
+        >>> _ = run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
+        >>> len(run.tracks)
+        769
+        >>> run.reset_tracks()
+        >>> len(run.tracks)
+        0
 
-            import os
-            import xarray
-            from tintx import RunDirectory
-            files = os.path.join(os.environ["FILE_PATH"], "CPOL*.nc")
-            dset = xarray.open_mfdataset(files, combine="by_coords")
-            run = RunDirectory(dset,
-                               "radar_estimated_rain_rate",
-                               x_coord="longitude",
-                               y_coord="latitude")
-            num_cells = run.get_tracks(field_thresh=0.01)
-            print(len(run.tracks))
-            run.reset_tracks()
-            print(len(run.tracks))
         """
         self.record = None
         self.counter = None
@@ -670,17 +670,16 @@ class RunDirectory(Cell_tracks):
         self,
         vmin: float = 0.01,
         vmax: float = 15,
-        ax: Optional[GeoAxesSubplot] = None,
-        cmap: Union[str, mpl.colors.Colormap] = "Blues",
-        alt: Optional[float] = None,
+        ax: GeoAxesSubplot | None = None,
+        cmap: str | mpl.colors.Colormap = "Blues",
+        alt: float | None = None,
         fps: float = 5,
         isolated_only: bool = False,
         tracers: bool = False,
         dt: float = 0,
-        plot_style: Optional[dict[str, Union[float, int, str]]] = None,
+        plot_style: dict[str, float | int | str] | None = None,
     ) -> GeoAxesSubplot:
-        """
-        Create a animation of tracked cells.
+        """Create a animation of tracked cells.
 
         Parameters
         ----------
@@ -714,19 +713,18 @@ class RunDirectory(Cell_tracks):
             See `FuncAnimation <https://matplotlib.org/stable/api/_as_gen/matplotlib.animation.FuncAnimation.html>`_
             for more details.
 
-        Example
-        -------
+        Examples
+        --------
+        Animate the first two hours of the CPOL day and save the animation:
 
-        .. execute_code::
-            :hide_headers:
-
-            from tintx import RunDirectory
-            run = RunDirectory.from_files(
-                os.path.join(os.environ["FILE_PATH"], "CPOL*.nc"),
-                "radar_estimated_rain_rate", x_coord="x", y_coord="y"
-            )
-            run.get_tracks(min_size=4, field_thresh=2)
-            anim = run.animate(vmax=3, fps=2, plot_style={"lw":1})
+        >>> import xarray as xr
+        >>> from tintx import RunDirectory
+        >>> dset = xr.open_dataset(data_dir / "CPOL_radar.nc").isel(time=slice(0, 12))
+        >>> run = RunDirectory(dset, "radar_estimated_rain_rate",
+        ...                    x_coord="longitude", y_coord="latitude")
+        >>> _ = run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
+        >>> anim = run.animate(vmax=3, fps=2, plot_style={"lw": 1})
+        >>> anim.save(tmp_path / "cpol.gif", writer="pillow")  # doctest: +SKIP
 
         """
         return full_domain(
@@ -747,16 +745,15 @@ class RunDirectory(Cell_tracks):
     def plot_trajectories(
         self,
         label: bool = False,
-        ax: Optional[GeoAxesSubplot] = None,
-        uids: Optional[list[str]] = None,
+        ax: GeoAxesSubplot | None = None,
+        uids: list[str] | None = None,
         mintrace: int = 2,
         size: int = 50,
         thresh: float = -1.0,
-        color: Optional[str] = None,
-        plot_style: Optional[dict[str, Union[float, int, str]]] = None,
+        color: str | None = None,
+        plot_style: dict[str, float | int | str] | None = None,
     ) -> GeoAxesSubplot:
-        """
-        Plot traces of trajectories for each cell track.
+        """Plot traces of trajectories for each cell track.
 
         This code is a fork of ``plot_traj`` method in the plot module from the
         trackpy project see http://soft-matter.github.io/trackpy for more
@@ -766,8 +763,6 @@ class RunDirectory(Cell_tracks):
         ----------
         label : boolean, default: False
             Set to True to write cell uids next to trajectories.
-        cmap : colormap, Default matplotlib.colormap.winter
-            Colormap used to color different tracks
         ax: cartopy.mpl.geoaxes.GeoAxesSubplot, default: None
             Axes object that is used to create the animation. If None (default)
             a new axes object will be created.
@@ -789,28 +784,18 @@ class RunDirectory(Cell_tracks):
         cartopy.mpl.geoaxes.GeoAxesSubplot
 
 
-        Example
-        -------
-        .. execute_code::
-            :hide_code:
-            :hide_headers:
+        Examples
+        --------
+        >>> import xarray as xr
+        >>> from tintx import RunDirectory
+        >>> run = RunDirectory(xr.open_dataset(data_dir / "CPOL_radar.nc"),
+        ...                    "radar_estimated_rain_rate",
+        ...                    x_coord="longitude", y_coord="latitude")
+        >>> _ = run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
+        >>> ax = run.plot_trajectories(thresh=2, mintrace=4,
+        ...                            plot_style={"ms": 25, "lw": 1})
+        >>> ax.figure.savefig(tmp_path / "tracks.png")
 
-            from pathlib import Path
-            if not Path("/tmp/output.hdf5").is_file():
-                from tintx import RunDirectory
-                run = RunDirectory.from_files(
-                    os.path.join(os.environ["FILE_PATH"], "CPOL*.nc"),
-                    "radar_estimated_rain_rate", x_coord="x", y_coord="y"
-                )
-                run.get_tracks(min_size=4, field_thresh=0.1)
-                run.save_tracks("/tmp/output.hdf5")
-                run = RunDirectory.from_dataframe("/tmp/output.hdf5")
-
-        ::
-
-            from tintx import RunDirectory
-            run = RunDirectory.from_dataframe("/tmp/output.hdf5")
-            ax = run.plot_trajectories(thresh=2, plot_style={"ms":25, "lw":1})
         """
         return plot_traj(
             self.tracks,

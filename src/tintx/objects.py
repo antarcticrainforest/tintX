@@ -1,13 +1,13 @@
-"""
-tint.objects
+"""tint.objects
 ============
 
 Functions for managing and recording object properties.
 
 """
+
 from __future__ import annotations
 
-from typing import Union
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -20,22 +20,20 @@ from .helpers import Counter, Record
 from .types import ConfigType, GridType, ObjectPropType
 
 
-def get_object_center(
-    obj_id: Union[int, float, str], labeled_image: np.ndarray
-) -> int:
+def get_object_center(obj_id: int | float | str, labeled_image: np.ndarray) -> int:
     """Returns index of center pixel of the given object id from labeled
     image. The center is calculated as the median pixel of the object extent;
-    it is not a true centroid."""
+    it is not a true centroid.
+    """
     obj_index = np.argwhere(labeled_image == obj_id)
     center = np.median(obj_index, axis=0).astype("i")
     return center
 
 
-def get_obj_extent(
-    labeled_image: np.ndarray, obj_label: float
-) -> dict[str, np.ndarray]:
+def get_obj_extent(labeled_image: np.ndarray, obj_label: float) -> dict[str, Any]:
     """Takes in labeled image and finds the radius, area, and center of the
-    given object."""
+    given object.
+    """
     obj_index = np.argwhere(labeled_image == obj_label)
 
     xlength = np.max(obj_index[:, 0]) - np.min(obj_index[:, 0]) + 1
@@ -61,7 +59,8 @@ def init_current_objects(
 ) -> tuple[dict[str, np.ndarray], Counter]:
     """Returns a dictionary for objects with unique ids and their
     corresponding ids in frame1 and frame1. This function is called when
-    echoes are detected after a period of no echoes."""
+    echoes are detected after a period of no echoes.
+    """
     nobj = np.max(first_frame)
 
     id1 = np.arange(nobj) + 1
@@ -77,9 +76,7 @@ def init_current_objects(
         "obs_num": obs_num,
         "origin": origin,
     }
-    current_objects = attach_last_heads(
-        first_frame, second_frame, current_objects
-    )
+    current_objects = attach_last_heads(first_frame, second_frame, current_objects)
     return current_objects, counter
 
 
@@ -91,7 +88,8 @@ def update_current_objects(
     counter: Counter,
 ) -> tuple[dict[str, np.ndarray], Counter]:
     """Removes dead objects, updates living objects, and assigns new uids to
-    new-born objects."""
+    new-born objects.
+    """
     nobj = np.max(frame1)
     id1 = np.arange(nobj) + 1
     uid = np.array([], dtype="str")
@@ -127,9 +125,7 @@ def attach_last_heads(
     nobj = len(current_objects["uid"])
     heads = np.ma.empty((nobj, 2))
     for obj in range(nobj):
-        if (current_objects["id1"][obj] > 0) and (
-            current_objects["id2"][obj] > 0
-        ):
+        if (current_objects["id1"][obj] > 0) and (current_objects["id2"][obj] > 0):
             center1 = get_object_center(current_objects["id1"][obj], frame1)
             center2 = get_object_center(current_objects["id2"][obj], frame2)
             heads[obj, :] = center2 - center1
@@ -148,7 +144,8 @@ def check_isolation(
 ) -> np.ndarray:
     """Returns list of booleans indicating object isolation. Isolated objects
     are not connected to any other objects by pixels greater than ISO_THRESH,
-    and have at most one peak."""
+    and have at most one peak.
+    """
     nobj = np.max(filtered)
     min_size = params["MIN_SIZE"] / np.prod(grid_size[1:] / 1000)
     iso_filtered = get_filtered_frame(raw, min_size, params["ISO_THRESH"])
@@ -178,11 +175,9 @@ def single_max(
     for pixel in range(len(obj_ind[0])):
         ind_0 = obj_ind[0][pixel]
         ind_1 = obj_ind[1][pixel]
-        neighborhood = padded[
-            (ind_0 - 1) : (ind_0 + 2), (ind_1 - 1) : (ind_1 + 2)
-        ]
-        max_ind = np.unravel_index(neighborhood.argmax(), neighborhood.shape)
-        if max_ind == (1, 1):
+        neighborhood = padded[(ind_0 - 1) : (ind_0 + 2), (ind_1 - 1) : (ind_1 + 2)]
+        max_ind = np.unravel_index(int(np.argmax(neighborhood)), neighborhood.shape)
+        if (int(max_ind[0]), int(max_ind[1])) == (1, 1):
             maxima += 1
             if maxima > 1:
                 return False
@@ -196,7 +191,8 @@ def get_object_prop(
     params: ConfigType,
 ) -> ObjectPropType:
     """Returns dictionary of object properties for all objects found in
-    image1."""
+    image1.
+    """
     id1: list[int] = []
     center: list[float] = []
     grid_x: list[float] = []
@@ -303,7 +299,6 @@ def write_tracks(
     obj_props: ObjectPropType,
 ) -> pd.DataFrame:
     """Writes all cell information to tracks dataframe."""
-
     nobj = len(obj_props["id1"])
     scan_num = [record.scan] * nobj
     gi_obj = obj_props["ok_items"]
@@ -324,6 +319,6 @@ def write_tracks(
             "geometry": obj_props["geometry"],
         }
     )
-    new_tracks.set_index(["scan", "uid"], inplace=True)
+    new_tracks = new_tracks.set_index(["scan", "uid"])
     tracks = pd.concat([old_tracks, new_tracks])
     return tracks

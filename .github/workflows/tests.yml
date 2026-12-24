@@ -1,87 +1,118 @@
 name: Tests
 run-name: ${{ github.actor }} is testing the code
 
-
-# Set the access for individual scopes, or use permissions: write-all
 permissions:
+  contents: read
   pull-requests: write
-  repository-projects: write
+
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  lint:
-    name: lint and style checks
+  rust:
+    name: Rust core (fmt, clippy, test, doc)
     runs-on: ubuntu-latest
     defaults:
       run:
-        shell: bash -l {0}
+        working-directory: rust
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          fetch-depth: 0
-      - name: Add conda to system path
-        run: |
-         # $CONDA is an environment variable pointing to the root of the miniconda directory
-          echo $CONDA/bin >> $GITHUB_PATH
-      - name: Creating conda environment
-        run: |
-         conda create -n test -c conda-forge -y ipykernel bash_kernel ffmpeg cartopy make pandoc tox gdal hdf5
-      - name: Setup jupyter kernel
-        run: |
-          conda run -n test python3 -m ipykernel install --name tintx --display-name "tintX kernel" --env DATA_FILES ${PWD}/docs/source/_static/data --user
-          conda run -n test python3 -m bash_kernel.install
-      - name: Linting the code
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy (pedantic)
+        run: cargo clippy --all-targets --features python -- -D warnings
+      - name: Tests and doc tests
+        run: cargo test --release
+      - name: Docs
         env:
-          DATA_FILES: ./docs/source/_static/data
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps
+
+  lint:
+    name: Python lint and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install
+        run: python -m pip install ".[tests]"
+      - name: Ruff
         run: |
-          conda run -n test tox --parallel-no-spinner -p -e lint,docs
+          ruff check src tests conftest.py
+          ruff format --check src tests conftest.py
+      - name: Mypy
+        run: mypy
+
   tests:
-    name: tintX tests
+    name: Python ${{ matrix.python-version }}
     runs-on: ubuntu-latest
     defaults:
       run:
         shell: bash -l {0}
     strategy:
-        max-parallel: 6
-        matrix:
-          python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"]
-        fail-fast: false
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: conda-incubator/setup-miniconda@v3
         with:
-          fetch-depth: 0
-      - name: Add conda to system path
+          miniforge-version: latest
+          python-version: ${{ matrix.python-version }}
+          activate-environment: test
+      - name: Dependencies from conda-forge
         run: |
-         # $CONDA is an environment variable pointing to the root of the miniconda directory
-          echo $CONDA/bin >> $GITHUB_PATH
-      - name: Creating conda environment for python ${{ matrix.python-version }}
-        run: |
-         conda create -n test -c conda-forge -y python=${{matrix.python-version}} gdal ipykernel bash_kernel ffmpeg cartopy make pandoc tox
-      - name: Setup jupyter kernel
-        run: |
-          conda run -n test python3 -m ipykernel install --name tintx --display-name "tintX kernel" --env DATA_FILES ${PWD}/docs/source/_static/data --user
-          conda run -n test python3 -m bash_kernel.install
-      - name: Test with pytest
-        env:
-          DATA_FILES: ./docs/source/_static/data
-        run: |
-          conda run -n test tox -e tests
+          conda install -y -c conda-forge cartopy ffmpeg geopandas pytables \
+            rasterio rust maturin
+      - name: Install tintX
+        run: python -m pip install ".[tests]"
+      - name: Tests and doc tests
+        run: python -m pytest -n 4 --cov=tintx --cov-report=xml
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3
+        if: matrix.python-version == '3.13'
+        uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          verbose: true
+          files: coverage.xml
+
+  docs:
+    name: Docs (Zensical)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install
+        run: python -m pip install ".[docs]"
+      - name: Build
+        run: python -m zensical build --clean
+
   dependabot:
     name: Merge PR by dependabot
     runs-on: ubuntu-latest
-    needs: [tests, lint]
-    # Specifically check that dependabot (or another trusted party) created this pull-request, and that it has been labelled correctly.
+    needs: [rust, lint, tests]
+    # Specifically check that dependabot (or another trusted party) created this
+    # pull-request, and that it has been labelled correctly.
     if: github.event.pull_request.user.login == 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'dependencies')
     steps:
       - name: Dependabot metadata

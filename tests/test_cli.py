@@ -42,7 +42,8 @@ def test_tracking_and_plotting(real_data_files: Path) -> None:
                 "plot",
                 str(save_file),
                 "--animate",
-                f"-o={save_file.with_suffix('.mp4')}",
+                "-o",
+                str(save_file.with_suffix(".mp4")),
             ],
             standalone_mode=False,
         )
@@ -50,7 +51,8 @@ def test_tracking_and_plotting(real_data_files: Path) -> None:
             [
                 "plot",
                 str(save_file),
-                f"-o={save_file.with_suffix('.png')}",
+                "-o",
+                str(save_file.with_suffix(".png")),
             ],
             standalone_mode=False,
         )

@@ -1,51 +1,43 @@
-"""
-Tracking tuning parameters
---------------------------
+"""Tuning parameters of the tracking.
 
-The following parameter can be set to tune the cell tracking algorithm
+The parameters can be given to :meth:`tintx.RunDirectory.get_tracks`,
+``ds.tint.track`` and the trackers of :mod:`tintx.core` directly, or set for
+a block of code with :class:`set`.
 
-* field_thresh: units of 'field' attribute, default: 32
-    The threshold used for object detection. Detected objects are connected
-    pixels above this threshold.
-* iso_thresh: units of 'field' attribute, default: 4
-    Used in isolated cell classification. Isolated cells must not be connected
-    to any other cell by contiguous pixels above this threshold.
-* iso_smooth: pixels, default: 4
-    Gaussian smoothing parameter in peak detection preprocessing. See
-    single_max in tint.objects.
-* min_size: square kilometers, default: 8
-    The minimum size threshold in pixels for an object to be detected.
-* search_margin: meters, default: 250
-    The radius of the search box around the predicted object center.
-* flow_margin: meters, default: 750
-    The margin size around the object extent on which to perform phase
-    correlation.
-* max_disparity: float, default: 999
-    Maximum allowable disparity value. Larger disparity values are sent to a
-    large number.
-* max_flow_mag: meters per second, default: 50
-    Maximum allowable global shift magnitude. See get_global_shift in
-    tint.phase_correlation.
-* max_shift_disp: meters per second, default: 15
-    Maximum magnitude of difference in meters per second for two shifts to be
-    considered in agreement. See correct_shift in tint.matching.
-* gs_alt: meters, default: 1500
-    Altitude in meters at which to perform phase correlation for global shift
-    calculation. See correct_shift in tint.matching.
+| parameter | units | default | legacy | meaning |
+|---|---|---|---|---|
+| `field_thresh` | field | 32 | 32 | objects are connected cells above this |
+| `iso_thresh` | field | 8 | 4 | isolated objects are not connected to another object by cells above this |
+| `iso_smooth` | cells | 3 | 4 | Gaussian smoothing before counting the maxima of an object |
+| `min_size` | km² (cells in legacy) | 8 | 8 | smaller objects are dropped |
+| `search_margin` | m | 4 cells, at least 4000 | 250 | radius of the search box around the predicted centre |
+| `flow_margin` | m | 10 cells, at least 10000 | 750 | margin around an object for the local phase correlation |
+| `max_disparity` | | 999 | 999 | matches with a larger cost are excluded |
+| `max_flow_mag` | m/s | 50 | 50 | the global shift is clipped to this speed |
+| `max_shift_disp` | m/s | 15 | 15 | two shifts that differ by less agree |
+| `gs_alt` | m | 1500 | 1500 | altitude of the global shift (3D data) |
 
+The values stored here are those of the legacy mode. In the default mode
+``iso_thresh``, ``iso_smooth``, ``search_margin`` and ``flow_margin`` take
+the defaults of the table unless they are set explicitly. See
+[The algorithm](../algorithm.md) for the units in legacy mode.
 
-Setting and getting the tuning parameters
------------------------------------------
-The parameters can the set using the :py:class:`tintx.config.set` class.
-Getting the values of the currently set parameters can be done by the
-:py:func:`tintx.config.get` method.
+Examples
+--------
+>>> from tintx import config
+>>> config.get("field_thresh")
+32.0
+>>> with config.set(field_thresh=5, min_size=20):
+...     config.get("field_thresh"), config.get("min_size")
+(5.0, 20.0)
+>>> config.get("field_thresh")
+32.0
+
 """
 
 from __future__ import annotations
 
-from typing import Any, Optional, cast
-
-from typing_extensions import Literal
+from typing import Any, Literal, cast
 
 config: dict[str, float] = dict(
     ISO_THRESH=4.0,
@@ -64,72 +56,60 @@ DEFAULTS: dict[str, float] = dict(config)
 """The default values (not changed by :class:`set`)."""
 
 
-def get(key: str, default: Optional[float] = None) -> Optional[float]:
-    """
-    Get elements from global tinitX config
-
+def get(key: str, default: float | None = None) -> float | None:
+    """Get a tuning parameter (case insensitive).
 
     Examples
     --------
-    .. execute_code::
-        :hide_headers:
-
-        from tintx import config
-        print(config.get('min_size'))
-
-    .. execute_code::
-        :hide_headers:
-
-        from tintx import config
-        print(config.get('bar', default=123.))
-
+    >>> from tintx import config
+    >>> config.get("min_size")
+    8.0
+    >>> config.get("bar", default=123.0)
+    123.0
 
     See Also
     --------
     tintx.config.set
-    """
 
+    """
     return config.get(key.upper(), default)
 
 
 class set:
-    """Set tint configuration values within a context manager
+    """Set tuning parameters, for a ``with`` block or for good.
 
     Parameters
     ----------
     **kwargs : float
         key-value pairs of the config values to set.
 
-    Example
-    -------
-    Set ``field_thresh`` parameter in a context. After the ``with`` block
-    the parameter will be set back to its original value.
+    Examples
+    --------
+    In a ``with`` block the values are set back afterwards:
 
-    .. execute_code::
-        :hide_headers:
+    >>> from tintx import config
+    >>> with config.set(field_thresh=5):
+    ...     config.get("field_thresh")
+    5.0
+    >>> config.get("field_thresh")
+    32.0
 
-        from tintx import config
-        with config.set(field_thresh=5):
-            print(config.get("field_thresh"))
-        print(config.get("field_thresh"))
+    Without ``with`` the change stays:
 
-    To make the configuration changes persistent you can use ``set`` without
-    the ``with`` block:
-
-    .. execute_code::
-        :hide_headers:
-
-        import tintx
-        tintx.config.set(field_thresh=5)
+    >>> _ = config.set(field_thresh=5)
+    >>> config.get("field_thresh")
+    5.0
+    >>> _ = config.set(field_thresh=32)
 
 
     See Also
     --------
     tintx.config.get
+
     """
 
     config: dict[str, float]
-    _record: list[tuple[Literal["insert", "replace"], str, Optional[float]]]
+    _record: list[tuple[Literal["insert", "replace"], str, float | None]]
 
     def __init__(
         self,
@@ -151,19 +131,15 @@ class set:
             else:  # insert
                 self.config.pop(key, None)
 
-    def get(self, key: str, default: Optional[float] = None) -> Optional[float]:
-        """
-        Convenience method to retrieve elements from the ``tinitx`` configuration
-
+    def get(self, key: str, default: float | None = None) -> float | None:
+        """Get a tuning parameter, as :func:`tintx.config.get`.
 
         Examples
         --------
-        .. execute_code::
-            :hide_headers:
-
-            from tintx import config
-            with config.set(field_thresh=5) as cfg:
-                print(cfg.get("field_thresh"))
+        >>> from tintx import config
+        >>> with config.set(field_thresh=5) as cfg:
+        ...     cfg.get("field_thresh")
+        5.0
 
         """
         return get(key, default)
@@ -175,20 +151,19 @@ class set:
         cfg: dict[str, float],
         record: bool = True,
     ) -> None:
-        """Assign value into a nested configuration dictionary
+        """Set ``cfg[key] = value``, recorded for the rollback of ``with``.
 
         Parameters
         ----------
-        keys : Sequence[str]
-            The nested path of keys to assign the value.
-        value : object
-        d : dict
-            The part of the nested dictionary into which we want to assign the
-            value
-        path : tuple[str], optional
-            The path history up to this point.
+        key : str
+            Name of the parameter (upper case).
+        value : float
+            New value.
+        cfg : dict
+            The configuration to change.
         record : bool, optional
             Whether this operation needs to be recorded to allow for rollback.
+
         """
         if record:
             if key in cfg:

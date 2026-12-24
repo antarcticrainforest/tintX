@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any
 
 import click
 import xarray as xr
 
-from tintx import RunDirectory, __version__, config
+from tintx import RunDirectory, __version__
 
 CONTEXT_SETTINGS = dict(
     help_option_names=["-h", "--help"],
@@ -18,7 +19,7 @@ PROG_NAME = "tintx"
 
 @click.group(context_settings=CONTEXT_SETTINGS)
 @click.version_option(__version__, "-V", "--version", prog_name=PROG_NAME)
-def tintx(argv: Optional[list[str]] = None, standalone_mode: bool = True) -> None:
+def tintx(argv: list[str] | None = None, standalone_mode: bool = True) -> None:
     """Command line interface (cli) of the tintX tracking algorithm.
 
     The cli offers two sub commands. One for applying the tracking algorithm,
@@ -46,9 +47,7 @@ def _get_file_names(input_paths: tuple[Path, ...]) -> Iterator[Path]:
 @click.argument(
     "input_file",
     nargs=1,
-    type=click.Path(
-        resolve_path=True, path_type=Path, exists=True, dir_okay=False
-    ),
+    type=click.Path(resolve_path=True, path_type=Path, exists=True, dir_okay=False),
 )
 @click.option(
     "-o",
@@ -113,7 +112,7 @@ def _get_file_names(input_paths: tuple[Path, ...]) -> Iterator[Path]:
 )
 def plot(
     input_file: Path,
-    output: Optional[Path] = None,
+    output: Path | None = None,
     cmap: str = "Blues",
     animate: bool = False,
     **kwargs: float,
@@ -121,16 +120,13 @@ def plot(
     """Plot/Animate existing tracking data.
 
     Arguments:
-
     input_files:
         Filename of the HDF5 file contaning the tracking data.
 
     """
-
     run_dir = RunDirectory.from_dataframe(input_file)
     time_suffix = (
-        f'{run_dir.start.strftime("%Y%m%dT%H%M")}-'
-        f'{run_dir.end.strftime("%Y%m%dT%H%M")}'
+        f"{run_dir.start.strftime('%Y%m%dT%H%M')}-{run_dir.end.strftime('%Y%m%dT%H%M')}"
     )
     outf = Path(".").absolute() / f"tintx_tracks_{run_dir.var_name}_{time_suffix}"
     if animate:
@@ -210,86 +206,92 @@ def plot(
 @click.option(
     "--field-thresh",
     type=click.FLOAT,
-    default=32,
-    help=(
-        "Threshold used for object detection. Detected objects are "
-        "connected pixels above this threshold."
-    ),
+    default=None,
+    help="Threshold for the object detection, in units of the field. [default: 32]",
 )
 @click.option(
     "--iso-thresh",
     type=click.FLOAT,
-    default=4.0,
+    default=None,
     help=(
-        "Used in isolated cell classification. Isolated cells must not be  "
-        "connected to any other cell by contiguous pixels above this "
-        "threshold."
+        "Isolated objects are not connected to another object by cells above "
+        "this threshold. [default: 8, 4 with --legacy]"
     ),
 )
 @click.option(
     "--min-size",
     type=click.FLOAT,
-    default=8.0,
-    help=("Minimum size threshold in pixels for an object to be detected."),
+    default=None,
+    help="Minimum object size in km² (grid cells with --legacy). [default: 8]",
 )
 @click.option(
     "--search-margin",
     type=click.FLOAT,
-    default=250.0,
-    help=("Radius of the search box around the predicted object center."),
+    default=None,
+    help=(
+        "Radius of the search box around the predicted centre, in metres. "
+        "[default: 4 grid cells, at least 4000 m; 250 with --legacy]"
+    ),
 )
 @click.option(
     "--flow-margin",
     type=click.FLOAT,
-    default=750,
-    help=("Margin size around objects to perform phase correlation."),
+    default=None,
+    help=(
+        "Margin around an object for the local phase correlation, in metres. "
+        "[default: 10 grid cells, at least 10000 m; 750 with --legacy]"
+    ),
 )
 @click.option(
     "--max-disparity",
     type=click.FLOAT,
-    default=999.0,
-    help=("Maximum allowable disparity value."),
+    default=None,
+    help="Maximum disparity of a match. [default: 999]",
 )
 @click.option(
     "--max-flow-mag",
     type=click.FLOAT,
-    default=50.0,
-    help=("Maximum allowable global shift magnitude."),
+    default=None,
+    help="Maximum global shift in m/s. [default: 50]",
 )
 @click.option(
     "--max-shift-disp",
     type=click.FLOAT,
-    default=15.0,
-    help=(
-        "Maximum magnitude of difference in meters per second for two shifts"
-        " to be considered in agreement."
-    ),
+    default=None,
+    help="Maximum difference in m/s of two shifts that agree. [default: 15]",
 )
 @click.option(
     "--gs-alt",
     type=click.FLOAT,
-    default=1500.0,
-    help=(
-        "Altitude in meters at which to perform phase correlation for global"
-        "shift calculation. 3D data only"
-    ),
+    default=None,
+    help="Altitude in metres of the global shift (3D data). [default: 1500]",
 )
 @click.option(
     "--iso-smooth",
     type=click.FLOAT,
-    default=4.0,
-    help=("Gaussian smoothing parameter in peak detection preprocessing."),
+    default=None,
+    help=(
+        "Gaussian smoothing (grid cells) before the peak count of the "
+        "isolation test. [default: 3, 4 with --legacy]"
+    ),
+)
+@click.option(
+    "--legacy",
+    is_flag=True,
+    help="Reproduce tintX before the Rust core: lengths divided by the grid shape, "
+    "min_size in cells.",
 )
 def track(
     variable: str,
     input_files: tuple[Path, ...],
-    start: Optional[str] = None,
-    end: Optional[str] = None,
+    start: str | None = None,
+    end: str | None = None,
     x_coord: str = "lon",
     y_coord: str = "lat",
     time_coord: str = "time",
-    output: Optional[Path] = None,
-    **parameters: float,
+    output: Path | None = None,
+    legacy: bool = False,
+    **parameters: float | None,
 ) -> None:
     """Apply the tintX tracking algorithm.
 
@@ -298,39 +300,36 @@ def track(
     within the dataset.
 
     Arguments:
-
     variable:
         Variable name of the data that is tracked
 
     input_files:
         Filename(s) or Directory where the data is stored.
+
     """
-    with config.set(**parameters):
-        kwargs: dict[str, Any] = {}
-        try:
-            kwargs["decode_times"] = xr.coders.CFDatetimeCoder(use_cftime=True)
-        except AttributeError:
-            kwargs["use_cftime"] = True
-        run_d = RunDirectory.from_files(
-            _get_file_names(input_files),
-            variable,
-            start=start,
-            end=end,
-            x_coord=x_coord,
-            y_coord=y_coord,
-            time_coord=time_coord,
-            combine="by_coords",
-            **kwargs,
-        )
-        time_suffix = (
-            f'{run_d.start.strftime("%Y%m%dT%H%M")}-'
-            f'{run_d.end.strftime("%Y%m%dT%H%M")}'
-        )
-        outf = (
-            Path(".").absolute() / f"tintx_tracks_{variable}_{time_suffix}.hdf5"
-        )
-        output = output or outf
-        num_tracks = run_d.get_tracks()
-        click.echo(f"Found and tracked {num_tracks} objects.")
-        output.parent.mkdir(exist_ok=True, parents=True)
-        run_d.save_tracks(output)
+    given: dict[str, Any] = {k: v for k, v in parameters.items() if v is not None}
+    kwargs: dict[str, Any] = {}
+    try:
+        kwargs["decode_times"] = xr.coders.CFDatetimeCoder(use_cftime=True)
+    except AttributeError:
+        kwargs["use_cftime"] = True
+    run_d = RunDirectory.from_files(
+        _get_file_names(input_files),
+        variable,
+        start=start,
+        end=end,
+        x_coord=x_coord,
+        y_coord=y_coord,
+        time_coord=time_coord,
+        combine="by_coords",
+        **kwargs,
+    )
+    time_suffix = (
+        f"{run_d.start.strftime('%Y%m%dT%H%M')}-{run_d.end.strftime('%Y%m%dT%H%M')}"
+    )
+    outf = Path(".").absolute() / f"tintx_tracks_{variable}_{time_suffix}.hdf5"
+    output = output or outf
+    num_tracks = run_d.get_tracks(legacy=legacy, **given)
+    click.echo(f"Found and tracked {num_tracks} objects.")
+    output.parent.mkdir(exist_ok=True, parents=True)
+    run_d.save_tracks(output)

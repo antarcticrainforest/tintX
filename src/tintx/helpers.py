@@ -1,12 +1,13 @@
-"""
-tint.helpers
+"""tint.helpers
 ============
 
 """
+
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime, timedelta
-from typing import Iterator, Optional, Union, cast
+from typing import cast
 
 import cftime
 import numpy as np
@@ -56,11 +57,9 @@ class MetaData:
     @property
     def time(self) -> np.ndarray:
         """Get a number representation of the time vector in."""
-        return np.array(
-            [self._to_num(t) for t in self.dataset[self._time].values]
-        )
+        return np.array([self._to_num(t) for t in self.dataset[self._time].values])
 
-    def _to_num(self, time: Union[cftime.datetime, np.datetime64]) -> int:
+    def _to_num(self, time: cftime.datetime | np.datetime64) -> int:
         cf_time = convert_to_cftime(time)
         return cftime.date2num(
             cf_time, units=self.time_units, calendar=cf_time.calendar
@@ -71,7 +70,7 @@ class MetaData:
         cf_time = convert_to_cftime(self.dataset[self._time].values[0])
         return cf_time.calendar
 
-    def to_dataframe(self, var_name: str) -> Union[pd.DataFrame, pd.Series]:
+    def to_dataframe(self, var_name: str) -> pd.DataFrame | pd.Series:
         """Convert the values of a dataset variable to a dataframe."""
         if len(self.dataset[var_name].shape) == 1:
             return pd.Series(self.dataset[var_name].values)
@@ -105,15 +104,12 @@ class MetaData:
     @staticmethod
     def dataset_from_coords(buffer: pd.io.pytables.Table) -> xr.Dataset:
         """Create a xarray Dataset from metadata save in a pytable."""
-
         dims_df = buffer.get("dims")
         storer_obj = buffer.get_storer("dims")
         x_coords_attrs = buffer.get_storer("x_coord").attrs.attrs.copy()
         y_coords_attrs = buffer.get_storer("y_coord").attrs.attrs.copy()
         var_attrs = storer_obj.attrs.var_attrs.copy()
-        var_attrs[
-            "history"
-        ] = f"{datetime.now().isoformat()}: Created empty dataset"
+        var_attrs["history"] = f"{datetime.now().isoformat()}: Created empty dataset"
         coord_attrs = storer_obj.attrs.dim_attrs.copy()
         time_coord = var_attrs.pop("time_coord")
         metadata = buffer.get_storer("tintx_tracks").attrs.track_meta.copy()
@@ -155,8 +151,7 @@ class MetaData:
 
 
 class Counter:
-    """
-    Counter objects generate and keep track of unique cell ids.
+    """Counter objects generate and keep track of unique cell ids.
     Currently only the uid attribute is used, but this framework can
     accomodate further development of merge/split detection.
 
@@ -170,9 +165,10 @@ class Counter:
     """
 
     def __init__(self) -> None:
-        """uid is an integer that tracks the number of independently formed
+        """Uid is an integer that tracks the number of independently formed
         cells. The cid dictionary keeps track of 'children' --i.e., cells that
-        have split off from another cell."""
+        have split off from another cell.
+        """
         self.uid: int = -1
         self.cid: dict[str, int] = {}
 
@@ -184,8 +180,7 @@ class Counter:
 
 
 class Record:
-    """
-    Record objects keep track of information related to the shift correction
+    """Record objects keep track of information related to the shift correction
     process.
 
     Attributes
@@ -220,9 +215,9 @@ class Record:
 
     def __init__(self, grid_obj: GridType) -> None:
         self.scan = -1
-        self.time: Optional[Union[np.datetime64, cftime.datetime]] = None
-        self.interval: Optional[Union[timedelta, np.timedelta64]] = None
-        self.interval_ratio: Optional[float] = None
+        self.time: np.datetime64 | cftime.datetime | None = None
+        self.interval: timedelta | np.timedelta64 | None = None
+        self.interval_ratio: float | None = None
         self.grid_size = get_grid_size(grid_obj)
         self.shifts = pd.DataFrame()
         self.new_shifts = pd.DataFrame()
@@ -237,21 +232,23 @@ class Record:
 
     def count_case(self, case_num: int) -> None:
         """Updates correction_tally dictionary. This is used to monitor the
-        shift correction process."""
+        shift correction process.
+        """
         self.correction_tally["case" + str(case_num)] += 1
 
     def record_shift(
         self,
         corr: float,
         gl_shift: float,
-        l_heads: Optional[float],
+        l_heads: np.ndarray | None,
         local_shift: float,
         case: int,
     ) -> None:
         """Records corrected shift, phase shift, global shift, and last
         heads per object per timestep. This information can be used to
         monitor and refine the shift correction algorithm in the
-        correct_shift function."""
+        correct_shift function.
+        """
         if l_heads is None:
             l_heads = np.ma.array([-999, -999], mask=[True, True])
 
@@ -269,19 +266,21 @@ class Record:
     def add_uids(self, current_objects: pd.DataFrame) -> None:
         """Because of the chronology of the get_tracks process, object uids
         cannot be added to the shift record at the time of correction, so they
-        must be added later in the process."""
+        must be added later in the process.
+        """
         if len(self.new_shifts) > 0:
             self.new_shifts["uid"] = current_objects["uid"]
-            self.new_shifts.set_index(["scan", "uid"], inplace=True)
+            self.new_shifts = self.new_shifts.set_index(["scan", "uid"])
             self.shifts = pd.concat([self.shifts, self.new_shifts])
             self.new_shifts = pd.DataFrame()
 
     def update_scan_and_time(
-        self, grid_obj1: GridType, grid_obj2: Optional[GridType] = None
+        self, grid_obj1: GridType, grid_obj2: GridType | None = None
     ) -> None:
         """Updates the scan number and associated time. This information is
         used for obtaining object properties as well as for the interval ratio
-        correction of last_heads vectors."""
+        correction of last_heads vectors.
+        """
         self.scan += 1
         self.time = parse_grid_datetime(grid_obj1)
         if grid_obj2 is None:
@@ -289,24 +288,21 @@ class Record:
             return
         time2 = parse_grid_datetime(grid_obj2)
         old_diff = self.interval
-        self.interval = cast(Union[timedelta, np.timedelta64], time2 - self.time)
+        self.interval = cast(timedelta | np.timedelta64, time2 - self.time)
         inter_val_s = get_interval(self.interval)
         if old_diff is not None:
             diff = get_interval(old_diff)
             self.interval_ratio = inter_val_s / diff
 
 
-def get_interval(interval: Union[timedelta, np.timedelta64]) -> float:
+def get_interval(interval: timedelta | np.timedelta64) -> float:
     """Get a timeinterval in total seconds."""
-
     if isinstance(interval, np.timedelta64):
         return float(interval / np.timedelta64(1, "s"))
     return interval.total_seconds()
 
 
-def convert_to_cftime(
-    time: Union[np.datetime64, cftime.datetime]
-) -> cftime.datetime:
+def convert_to_cftime(time: np.datetime64 | cftime.datetime) -> cftime.datetime:
     """Convert a dateim to a cftime object."""
     if isinstance(time, np.datetime64):
         t = datetime.fromisoformat(str(time).partition(".")[0])
@@ -326,9 +322,7 @@ def get_grids(
 ) -> Iterator[GridType]:
     dims = group[varname].dims
     for s in range(slices[0], slices[-1]):
-        time = convert_to_cftime(
-            cast(Union[np.datetime64, cftime.datetime], times[s].values)
-        )
+        time = convert_to_cftime(cast(np.datetime64 | cftime.datetime, times[s].values))
         mask_data = np.ma.masked_invalid(group[varname][s].values)
         if len(mask_data.shape) < 3:
             mask_data = mask_data[np.newaxis, :]

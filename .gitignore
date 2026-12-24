@@ -16,3 +16,4 @@ docs/build/*
 # Rust
 rust/target/
 *.so
+site/

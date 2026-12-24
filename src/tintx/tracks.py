@@ -1,5 +1,4 @@
-"""
-tint.tracks
+"""tint.tracks
 ===========
 
 Cell_tracks class.
@@ -9,7 +8,8 @@ Cell_tracks class.
 from __future__ import annotations
 
 import copy
-from typing import Dict, Iterator, Optional, cast
+from collections.abc import Iterator
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -30,8 +30,7 @@ from .types import ConfigType
 
 
 class Cell_tracks:
-    """
-    This is the main class in the module. It allows tracks
+    """This is the main class in the module. It allows tracks
     objects to be built using lists of data arrays.
 
     Attributes
@@ -66,17 +65,17 @@ class Cell_tracks:
 
     def __init__(self, field: str = "reflectivity"):
         self.field = field
-        self.grid_size: Optional[np.ndarray] = None
-        self.radar_info: Optional[dict[str, float]] = None
-        self.last_grid: Optional[GridType] = None
-        self.counter: Optional[Counter] = None
-        self.record: Optional[Record] = None
-        self.current_objects: Optional[dict[str, np.ndarray]] = None
+        self.grid_size: np.ndarray | None = None
+        self.radar_info: dict[str, float] | None = None
+        self.last_grid: GridType | None = None
+        self.counter: Counter | None = None
+        self.record: Record | None = None
+        self.current_objects: dict[str, np.ndarray] | None = None
         self._tracks = pd.DataFrame()
 
-        self._saved_record: Optional[Record] = None
-        self._saved_counter: Optional[Counter] = None
-        self._saved_objects: Optional[dict[str, np.ndarray]] = None
+        self._saved_record: Record | None = None
+        self._saved_counter: Counter | None = None
+        self._saved_objects: dict[str, np.ndarray] | None = None
 
     @property
     def params(self) -> ConfigType:
@@ -95,7 +94,8 @@ class Cell_tracks:
         most recent scan prior to the addition must be overwritten to link up
         with the new scans. Because of this, record, counter and
         current_objects must be reverted to their state in the penultimate
-        iteration of the loop in get_tracks. See get_tracks for details."""
+        iteration of the loop in get_tracks. See get_tracks for details.
+        """
         self.record = self._saved_record
         self.counter = self._saved_counter
         self.current_objects = self._saved_objects
@@ -109,9 +109,9 @@ class Cell_tracks:
         self,
         grids: Iterator[GridType],
         pbar: tqdm,
-        centre: Optional[tuple[float, float]] = None,
+        centre: tuple[float, float] | None = None,
     ) -> int:
-        raw2: Optional[np.ndarray] = None
+        raw2: np.ndarray | None = None
         if self.record is None:
             # tracks object being initialized
             grid_obj2 = next(grids)
@@ -191,12 +191,10 @@ class Cell_tracks:
                     frame1,
                     frame2,
                     pairs,
-                    cast(Dict[str, np.ndarray], self.current_objects),
+                    cast(dict[str, np.ndarray], self.current_objects),
                     cast(Counter, self.counter),
                 )
-            obj_props = get_object_prop(
-                frame1, grid_obj1, self.record, self.params
-            )
+            obj_props = get_object_prop(frame1, grid_obj1, self.record, self.params)
 
             self.record.add_uids(self.current_objects)
             self._tracks = write_tracks(

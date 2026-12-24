@@ -9,7 +9,8 @@ import pytest
 import xarray as xr
 
 
-def test_tracking_of_dataset(data_with_a_blob: xr.Dataset) -> None:
+@pytest.mark.parametrize("engine", ["rust", "python"])
+def test_tracking_of_dataset(data_with_a_blob: xr.Dataset, engine: str) -> None:
     """Test the tracking of fake data with one field of rainfall."""
 
     from tintx import RunDirectory
@@ -20,10 +21,10 @@ def test_tracking_of_dataset(data_with_a_blob: xr.Dataset) -> None:
     )
     assert isinstance(run_dir2.data, xr.Dataset)
     assert len(run_dir.tracks) == 0
-    tracks = run_dir.get_tracks(field_thresh=0.0)
+    tracks = run_dir.get_tracks(field_thresh=0.0, engine=engine)
     assert tracks == 1
     assert len(run_dir.tracks) == 2
-    tracks = run_dir.get_tracks(field_thresh=1000)
+    tracks = run_dir.get_tracks(field_thresh=1000, engine=engine)
     assert tracks == 0
 
 
@@ -40,7 +41,8 @@ def test_get_parameters(data_with_a_blob: xr.DataArray) -> None:
         run_dir.get_parameters(pd.DataFrame({"foo": ["bar"]}))
 
 
-def test_tracking_of_datafile(netcdf_files_with_blob: Path) -> None:
+@pytest.mark.parametrize("engine", ["rust", "python"])
+def test_tracking_of_datafile(netcdf_files_with_blob: Path, engine: str) -> None:
     """Test tracking from saved netcdf files."""
 
     from tintx import RunDirectory
@@ -49,9 +51,9 @@ def test_tracking_of_datafile(netcdf_files_with_blob: Path) -> None:
         netcdf_files_with_blob, "precip", x_coord="x", y_coord="y"
     )
     assert len(run_dir.tracks) == 0
-    tracks = run_dir.get_tracks(field_thresh=0.0, iso_thresh=0)
+    tracks = run_dir.get_tracks(field_thresh=0.0, iso_thresh=0, engine=engine)
     assert tracks == 1
-    _ = run_dir.get_tracks(field_thresh=1000, flush=False)
+    _ = run_dir.get_tracks(field_thresh=1000, flush=False, engine=engine)
     assert len(run_dir.tracks) == tracks + 1
 
 
@@ -65,9 +67,7 @@ def test_save_dataset(save_dir: Path, netcdf_files_with_blob: Path) -> None:
     )
     _ = run_dir.get_tracks(field_thresh=0.0, iso_thresh=0)
     run_dir.save_tracks(save_dir / "test.h5")
-    assert len(run_dir.tracks) == len(
-        pd.read_hdf(save_dir / "test.h5", "tintx_tracks")
-    )
+    assert len(run_dir.tracks) == len(pd.read_hdf(save_dir / "test.h5", "tintx_tracks"))
 
 
 def test_load_dataset(save_dir: Path, netcdf_files_with_blob: Path) -> None:

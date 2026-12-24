@@ -1,5 +1,4 @@
-"""
-tint.phase_correlation
+"""tint.phase_correlation
 ======================
 
 Functions for performing phase correlation. Used to predict cell movement
@@ -9,11 +8,10 @@ between scans.
 
 from __future__ import annotations
 
-from typing import Optional, Union, overload
+from typing import Literal, overload
 
 import numpy as np
 from scipy import ndimage
-from typing_extensions import Literal
 
 from .types import ConfigType
 
@@ -23,11 +21,12 @@ def get_ambient_flow(
     img1: np.ndarray,
     img2: np.ndarray,
     params: ConfigType,
-    grid_size: Union[np.ndarray, tuple[int, int, int]],
-) -> Optional[float]:
+    grid_size: np.ndarray | tuple[int, int, int],
+) -> float | None:
     """Takes in object extent and two images and returns ambient flow. Margin
     is the additional region around the object used to compute the flow
-    vectors."""
+    vectors.
+    """
     margin_r = params["FLOW_MARGIN"] / grid_size[1]
     margin_c = params["FLOW_MARGIN"] / grid_size[2]
     row_lb = obj_extent["obj_center"][0] - obj_extent["obj_radius"] - margin_r
@@ -56,7 +55,7 @@ def get_ambient_flow(
 
 def fft_flowvectors(
     im1: np.ndarray, im2: np.ndarray, global_shift: bool = False
-) -> Optional[float]:
+) -> float | None:
     """Estimates flow vectors in two images using cross covariance."""
     if not global_shift and (np.max(im1) == 0 or np.max(im2) == 0):
         return None
@@ -85,7 +84,8 @@ def fft_crosscov(im1: np.ndarray, im2: np.ndarray) -> np.ndarray:
 def fft_shift(fft_mat: np.ndarray) -> np.ndarray:
     """Rearranges the cross correlation matrix so that 'zero' frequency or DC
     component is in the middle of the matrix. Taken from stackoverflow Que.
-    30630632."""
+    30630632.
+    """
     rd2 = int(fft_mat.shape[0] / 2)
     cd2 = int(fft_mat.shape[1] / 2)
     quad1 = fft_mat[:rd2, :cd2]
@@ -117,16 +117,13 @@ def get_global_shift(
 
 
 @overload
-def get_global_shift(
-    im1: np.ndarray, im2: np.ndarray
-) -> float: ...  # pragma: no cover
+def get_global_shift(im1: np.ndarray, im2: np.ndarray) -> float: ...  # pragma: no cover
 
 
-def get_global_shift(
-    im1: Optional[np.ndarray], im2: Optional[np.ndarray]
-) -> Optional[float]:
+def get_global_shift(im1: np.ndarray | None, im2: np.ndarray | None) -> float | None:
     """Returns standardazied global shift vector. im1 and im2 are full frames
-    of raw DBZ values."""
+    of raw DBZ values.
+    """
     if im2 is None or im1 is None:
         return None
     shift = fft_flowvectors(im1, im2, global_shift=True)

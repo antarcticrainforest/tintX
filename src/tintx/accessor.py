@@ -123,9 +123,11 @@ class TintAccessor:
             name = var or str(self._obj.name or "data")
             return self._obj.to_dataset(name=name), name
         if var is None:
-            if len(self._obj.data_vars) != 1:
+            # scalars such as the grid mapping (crs) do not count
+            fields = [str(k) for k, v in self._obj.data_vars.items() if v.ndim > 0]
+            if len(fields) != 1:
                 raise ValueError("name the variable to track")
-            var = str(next(iter(self._obj.data_vars)))
+            var = fields[0]
         return self._obj, var
 
     def run(

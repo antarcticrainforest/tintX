@@ -1,0 +1,94 @@
+# The algorithm
+
+tintX follows TINT ([Raut et al. 2021](https://doi.org/10.1175/JAMC-D-20-0119.1))
+on regular grids. Each pair of consecutive frames goes through these steps.
+
+1. **Detection.** Cells above `field_thresh` (on any level) are joined into
+   objects with their four neighbours. Objects smaller than `min_size` are
+   dropped and the rest are numbered.
+2. **Global shift.** Phase correlation of the two whole frames gives the mean
+   displacement of the field (FFT of both frames, normalised cross power
+   spectrum, Gaussian smoothing, position of the maximum). It is clipped to
+   `max_flow_mag`.
+3. **Local flow.** For every object, the phase correlation of a window around
+   it (the object extent plus `flow_margin`) gives its own displacement.
+   `correct_shift` compares it with the global shift and with the object's
+   displacement in the last step (`max_shift_disp`) and decides which to use.
+4. **Matching.** Objects of the second frame within `search_margin` of the
+   predicted centre are candidates. The cost (disparity) is the distance in
+   cells plus the change of size; costs above `max_disparity` are excluded.
+   The Hungarian method gives the assignment with the smallest total cost.
+5. **Bookkeeping.** Matched objects keep their uid, others get a new one.
+   For every object the centroid, size, maximum, mean, an outline and the
+   isolation test are written.
+
+The *isolation test* marks an object as isolated if no other object is
+connected to it by cells above `iso_thresh` and if the field, smoothed with a
+Gaussian of `iso_smooth` cells, has only one maximum in it.
+
+## Units and the `legacy` switch
+
+The Python versions of tintX had errors that change the results. They are
+fixed by default; `legacy=True` keeps them, so that earlier studies can be
+reproduced (the Rust core gives the same tracks as the old Python code in
+legacy mode: uid, position, size, maximum and mean identical on the test
+cases).
+
+| | default | `legacy=True` |
+|---|---|---|
+| cell size | from the coordinates, per row (m) | rows and columns of the grid: `grid_size = (rows, cols)` |
+| `search_margin`, `flow_margin` | metres | divided by the number of rows (columns): a cell counts as `rows` (`cols`) metres |
+| `max_flow_mag`, `max_shift_disp` | m/s | m/s with the same wrong cell size |
+| `min_size` | km² | grid cells in the detection; in the isolation test divided by (rows/1000)·(cols/1000) |
+| phase correlation | exact lag | one cell too far for even frame sizes |
+| missing values | 0 in all steps | 1e20 in the isolation smoothing |
+| isolation array | computed for every object | partly uninitialised memory |
+
+The errors in detail:
+
+1. `grid_size` was the shape of the array instead of the cell size in
+   metres, so every length and speed had wrong units and depended on the
+   size of the domain.
+2. `min_size` was used as a number of cells. TINT converts km² to cells.
+3. The peak of the cross correlation was taken one cell too far for even
+   frame sizes (an offset of +1 in the shift).
+4. The isolation column was taken from an array created with `np.empty`, so
+   some values were left from whatever was in memory before.
+5. Missing values were filled with 1e20 before the isolation smoothing; every
+   object near a gap had many maxima.
+
+### Defaults
+
+| parameter | default | `legacy=True` | units (default mode) |
+|---|---|---|---|
+| `field_thresh` | 32 | 32 | units of the field |
+| `iso_thresh` | 8 | 4 | units of the field |
+| `iso_smooth` | 3 | 4 | cells |
+| `min_size` | 8 | 8 | km² (cells in legacy) |
+| `search_margin` | 4 cells, at least 4000 | 250 | m |
+| `flow_margin` | 10 cells, at least 10000 | 750 | m |
+| `max_disparity` | 999 | 999 | |
+| `max_flow_mag` | 50 | 50 | m/s |
+| `max_shift_disp` | 15 | 15 | m/s |
+
+TINT's margins of 4 km and 10 km are 4 and 10 cells of its 1 km radar grids.
+On coarser grids a search box of less than 5 cells cannot find any match, so
+the default margins grow with the cell size.
+
+!!! warning "Legacy results on large grids"
+
+    In legacy mode lengths are divided by the domain size. On a global
+    0.07° grid (1649 x 4948 cells) the `search_margin` of the CMORPH example
+    (8750) is 5.3 rows but only 1.8 columns, so objects moving east or west are
+    rarely matched: one day of CMORPH gives 21 063 tracks for 37 912 objects,
+    against 8 433 tracks for 37 598 objects in the default mode with the same
+    parameters converted to metres.
+    Use the default mode for anything but reproducing old results.
+
+## Parallelism
+
+Detection, phase correlation, the windows of the isolation test and the
+matching run in parallel (rayon). Labelling large grids uses a parallel
+union-find per block with a merge of the block borders; the sizes of the
+objects are summed per block in a fixed order, so the results do not depend on
+the number of threads. The number of threads follows `RAYON_NUM_THREADS`.

@@ -25,9 +25,16 @@ def _run(dset: xr.Dataset):  # type: ignore[no-untyped-def]
     )
 
 
-def test_legacy_reproduces_python(cpol: xr.Dataset) -> None:
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"field_thresh": 0.5, "min_size": 4.0},
+        # small objects: the isolation test of the Python engine runs
+        {"field_thresh": 0.5, "min_size": 0.05, "iso_thresh": 0.5},
+    ],
+)
+def test_legacy_reproduces_python(cpol: xr.Dataset, params: dict[str, float]) -> None:
     """legacy=True gives the tracks of the pure Python engine."""
-    params = {"field_thresh": 0.5, "min_size": 4.0}
     python = _run(cpol)
     python.get_tracks(engine="python", leave_bar=False, **params)
     rust = _run(cpol)
@@ -137,3 +144,70 @@ def test_errors() -> None:
         RegularTracker(10, 10)
     with pytest.raises(ValueError, match="legacy"):
         _healpix(2, 2).tint.track("pr", legacy=True)
+
+
+def test_healpix_grid_detection() -> None:
+    """Grid mappings by name, nside, missing or wrong attributes."""
+    from tintx.accessor import healpix_grid
+
+    data = np.zeros((2, 48), dtype="float32")
+    base = xr.Dataset({"pr": (("time", "cell"), data)})
+    hp = {"grid_mapping_name": "healpix"}
+    ds = base.assign(grid=((), 0, {**hp, "healpix_nside": 2}))
+    ds["pr"].attrs["grid_mapping"] = "grid"
+    assert healpix_grid(ds, "pr") == (1, None, "cell")
+    da = base.pr.assign_coords(crs=((), 0, {**hp, "refinement_level": 1}))
+    assert healpix_grid(da) == (1, None, "cell")
+    assert healpix_grid(base, "pr") is None
+    with pytest.raises(ValueError, match="refinement_level"):
+        healpix_grid(base.assign(crs=((), 0, hp)), "pr")
+    ring = {**hp, "refinement_level": 1, "indexing_scheme": "ring"}
+    with pytest.raises(ValueError, match="nested"):
+        healpix_grid(base.assign(crs=((), 0, ring)), "pr")
+
+
+def test_accessor_variables_and_levels() -> None:
+    """Variable choice, level dimensions and errors of the accessor."""
+    import tintx  # noqa: F401
+
+    ds = _healpix(5, 3)
+    two = ds.assign(other=ds.pr)
+    with pytest.raises(ValueError, match="name the variable"):
+        two.tint.track()
+    with pytest.raises(ValueError, match="regular grid"):
+        ds.tint.run("pr")
+    params = {"field_thresh": 1.0, "min_size": 1000.0, "search_margin": 300_000.0}
+    assert len(ds.tint.track(**params)) == 3  # crs is not a field
+    assert len(ds.pr.assign_coords(crs=ds.crs).tint.track(**params)) == 3
+    levels = xr.concat([ds.pr, ds.pr * 0], dim="plev").transpose("time", "plev", "cell")
+    tracks = ds.assign(pr=levels).tint.track("pr", **params)
+    assert tracks.uid.nunique() == 1
+    many = levels.expand_dims(member=2).transpose("time", "member", "plev", "cell")
+    with pytest.raises(ValueError, match="at most one level"):
+        ds.assign(pr=many).tint.track("pr", **params)
+
+
+def test_trackers_frame_by_frame() -> None:
+    """Direct use of the trackers, empty results and cell lists."""
+    from tintx.core import HealpixTracker, RegularTracker, cell_sizes
+
+    empty = HealpixTracker(2, field_thresh=1.0)
+    empty.push(np.zeros(192, dtype="float32"), 0.0)
+    assert empty.finish().empty
+    tracker = HealpixTracker(2, field_thresh=1.0, min_size=1.0, keep_cells=True)
+    frame = np.zeros(192, dtype="float32")
+    frame[:4] = 2.0
+    tracker.push(frame, 0.0)
+    tracker.push(frame, 3600.0)
+    tracks = tracker.finish()
+    assert tracker.cells_tracked == 1
+    assert sorted(tracks.cells.iloc[0]) == [0, 1, 2, 3]
+    assert set(tracker.timings) >= {"detect", "matching"}
+    regular = RegularTracker(10, 10, dy=1000.0, dx=1000.0, field_thresh=1.0)
+    regular.push(np.zeros((10, 10)), 0.0)
+    assert regular.finish().empty
+    assert regular.cells_tracked == 0 and isinstance(regular.timings, dict)
+    with pytest.raises(ValueError, match="same shape"):
+        cell_sizes(np.zeros(3), np.zeros((2, 2)))
+    with pytest.raises(ValueError, match="two rows"):
+        cell_sizes(np.zeros(1), np.zeros(3))
