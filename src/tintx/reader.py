@@ -25,6 +25,7 @@ from .config import set as set_config
 from .helpers import MetaData, convert_to_cftime, get_grids
 from .tracks import Cell_tracks
 from .types import GridType
+from .units import has_unit
 from .visualization import full_domain, plot_traj
 
 __all__ = ["RunDirectory"]
@@ -237,7 +238,7 @@ class RunDirectory(Cell_tracks):
         engine: str = "rust",
         merge_split: bool | float = False,
         periodic: bool | str | None = None,
-        **tracking_parameters: float,
+        **tracking_parameters: float | str,
     ) -> int:
         """Apply the ``tint`` tracking algorithm.
 
@@ -280,10 +281,12 @@ class RunDirectory(Cell_tracks):
             the globe (see :func:`tintx.core.periodic_axes`): a storm that
             crosses the date line (or 0/360 degrees) keeps its track. ``"xy"``
             is for doubly periodic domains (e.g. RCE simulations).
-        **tracking_parameters: float
+        **tracking_parameters: float or str
             Overwrite the tint tracking parameters with these values for this
             specific tracking. The defaults will be restored afterwards.
-            See :py:mod:`tintx.config` for details
+            See :py:mod:`tintx.config` for details. Lengths, areas and speeds
+            may carry a unit: ``search_margin="50 km"``, ``min_size="20 cells"``,
+            ``max_flow_mag="0.5 deg/h"`` (see :mod:`tintx.units`).
 
 
         See Also
@@ -315,6 +318,16 @@ class RunDirectory(Cell_tracks):
         >>> params["MIN_SIZE"], round(params["SEARCH_MARGIN"])
         (20.0, 10000)
 
+        Lengths, areas and speeds can carry a unit (see :mod:`tintx.units`):
+        CPOL has cells of 2.5 km, so 4 cells are 25 km² and 10 km:
+
+        >>> run.get_tracks(field_thresh=1, min_size="4 cells",
+        ...                search_margin="4 cells", leave_bar=False)
+        253
+        >>> params = run.get_parameters()
+        >>> round(params["MIN_SIZE"], 2), round(params["SEARCH_MARGIN"])
+        (25.0, 10000)
+
         The results of tintX before the Rust core (``min_size`` in cells):
 
         >>> run.get_tracks(field_thresh=1, min_size=2, legacy=True, leave_bar=False)
@@ -327,6 +340,9 @@ class RunDirectory(Cell_tracks):
             raise ValueError("merge_split needs engine='rust'")
         if periodic and engine == "python":
             raise ValueError("periodic needs engine='rust'")
+        with_units = [k for k, v in tracking_parameters.items() if has_unit(v)]
+        if with_units and engine == "python":
+            raise ValueError(f"units ({', '.join(with_units)}) need engine='rust'")
         if engine == "rust":
             with set_config(**tracking_parameters) as cfg:
                 parameters = cfg.config.copy()
@@ -342,7 +358,7 @@ class RunDirectory(Cell_tracks):
         if flush:
             self.reset_tracks()
         parameters = self._parameters.get(self._track_hash(), {})
-        parameters.update(tracking_parameters)
+        parameters.update({k: float(v) for k, v in tracking_parameters.items()})
         with tqdm(
             self.grids,
             total=self.time.size - 1,
@@ -356,8 +372,8 @@ class RunDirectory(Cell_tracks):
 
     def _get_tracks_rust(
         self,
-        config: dict[str, float],
-        explicit: dict[str, float],
+        config: dict[str, Any],
+        explicit: dict[str, Any],
         legacy: bool,
         flush: bool,
         leave_bar: bool,
@@ -371,7 +387,9 @@ class RunDirectory(Cell_tracks):
         from .config import DEFAULTS
         from .core import RegularTracker, _periodic, cell_sizes, periodic_axes, prefetch
 
-        params = {k.lower(): float(v) for k, v in config.items()}
+        params: dict[str, Any] = {
+            k.lower(): v if isinstance(v, str) else float(v) for k, v in config.items()
+        }
         params.pop("gs_alt", None)
         if not legacy:
             # values tuned to the legacy units: use the defaults of the core

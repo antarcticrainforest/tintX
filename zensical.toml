@@ -19,6 +19,7 @@ nav = [
     { "ds.tint accessor" = "reference/accessor.md" },
     { "Trackers (tintx.core)" = "reference/core.md" },
     { "Parameters (tintx.config)" = "reference/config.md" },
+    { "Units (tintx.units)" = "reference/units.md" },
   ] },
 ]
 

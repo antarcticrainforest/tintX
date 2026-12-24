@@ -47,6 +47,7 @@ import numpy as np
 import pandas as pd
 
 from . import _core
+from .units import resolve
 
 __all__ = [
     "EARTH_RADIUS",
@@ -329,7 +330,10 @@ class RegularTracker:
         ``min_size``, ``search_margin``, ``flow_margin``, ``max_disparity``,
         ``max_flow_mag``, ``max_shift_disp``), see :mod:`tintx.config`.
         Defaults: those of the original TINT in true units, or of tintX
-        with ``legacy=True``. TINT's search and flow margins (4 km, 10 km)
+        with ``legacy=True``. Lengths, areas and speeds may carry a unit
+        (``"50 km"``, ``"20 cells"``, ``"0.5 deg"``, ``"54 km/h"``, see
+        :mod:`tintx.units`); ``cells`` means the mean cell size
+        ``sqrt(mean(dy) * mean(dx))``. TINT's search and flow margins (4 km, 10 km)
         are 4 and 10 cells of its 1 km radar grids; on coarser grids the
         defaults are 4 and 10 cells (mean cell size), so that the search
         box is never below the 5 cells the matching needs.
@@ -367,10 +371,11 @@ class RegularTracker:
         outlines: bool = False,
         merge_split: bool | float = False,
         periodic: bool | str = False,
-        **params: float,
+        **params: float | str,
     ) -> None:
         self.shape = (int(rows), int(cols))
         self.periodic = _periodic(periodic)
+        params = {k.lower(): v for k, v in params.items()}
         self.levels = int(levels)
         self.dtype = np.dtype(dtype)
         spacing: dict[str, Any] = {}
@@ -384,12 +389,15 @@ class RegularTracker:
                 "dy": np.broadcast_to(np.asarray(dy, float), (rows,)).copy(),
                 "dx": np.broadcast_to(np.asarray(dx, float), (rows,)).copy(),
             }
-            given = {k.lower() for k in params}
             cell = float(np.sqrt(np.mean(spacing["dy"]) * np.mean(spacing["dx"])))
+            params = resolve(params, cell)
+            given = set(params)
             if "search_margin" not in given:
                 params["search_margin"] = max(4000.0, 4 * cell)
             if "flow_margin" not in given:
                 params["flow_margin"] = max(10_000.0, 10 * cell)
+        else:
+            params = resolve(params, None)
         self._tracker = _core.RegularTracker(
             int(rows),
             int(cols),
@@ -400,7 +408,7 @@ class RegularTracker:
             merge_split=_overlap(merge_split),
             periodic=self.periodic,
             **spacing,
-            **{k.lower(): float(v) for k, v in params.items()},
+            **{k: float(v) for k, v in params.items()},
         )
         self._times: dict[float, Any] = {}
         self._parts: list[pd.DataFrame] = []
@@ -544,9 +552,11 @@ class HealpixTracker:
         dtype: str = "float32",
         keep_cells: bool = False,
         merge_split: bool | float = False,
-        **params: float,
+        **params: float | str,
     ) -> None:
         self.depth = int(depth)
+        cell = float(np.sqrt(4 * np.pi * EARTH_RADIUS**2 / (12 * 4**self.depth)))
+        params = resolve({k.lower(): v for k, v in params.items()}, cell)
         self.levels = int(levels)
         self.dtype = np.dtype(dtype)
         self._tracker = _core.HealpixTracker(
@@ -556,10 +566,11 @@ class HealpixTracker:
             dtype=self.dtype.name,
             keep_cells=keep_cells,
             merge_split=_overlap(merge_split),
-            **{k.lower(): float(v) for k, v in params.items()},
+            **{k: float(v) for k, v in params.items()},
         )
         self._times: dict[float, Any] = {}
         self._parts: list[pd.DataFrame] = []
+        self.params: dict[str, float] = dict(self._tracker.params)
 
     @property
     def cells_tracked(self) -> int:

@@ -17,6 +17,12 @@ a block of code with :class:`set`.
 | `max_shift_disp` | m/s | 15 | 15 | two shifts that differ by less agree |
 | `gs_alt` | m | 1500 | 1500 | altitude of the global shift (3D data) |
 
+Lengths, areas and speeds can also be given with a unit, as a string:
+``search_margin="50 km"``, ``min_size="20 cells"``, ``max_flow_mag="54 km/h"``,
+``flow_margin="0.5 deg"`` (see :mod:`tintx.units` and
+[Choosing the parameters](../tuning.md)). Plain numbers are in the units of the
+table.
+
 The values stored here are those of the legacy mode. In the default mode
 ``iso_thresh``, ``iso_smooth``, ``search_margin`` and ``flow_margin`` take
 the defaults of the table unless they are set explicitly. See
@@ -32,6 +38,9 @@ Examples
 (5.0, 20.0)
 >>> config.get("field_thresh")
 32.0
+>>> with config.set(min_size="20 cells"):   # converted with the cell size
+...     config.get("min_size")
+'20 cells'
 
 """
 
@@ -39,7 +48,9 @@ from __future__ import annotations
 
 from typing import Any, Literal, cast
 
-config: dict[str, float] = dict(
+from .units import has_unit
+
+config: dict[str, Any] = dict(
     ISO_THRESH=4.0,
     FIELD_THRESH=32.0,
     ISO_SMOOTH=4.0,
@@ -80,8 +91,10 @@ class set:
 
     Parameters
     ----------
-    **kwargs : float
-        key-value pairs of the config values to set.
+    **kwargs : float or str
+        key-value pairs of the config values to set. Lengths, areas and
+        speeds may carry a unit, e.g. ``search_margin="50 km"`` (see
+        :mod:`tintx.units`).
 
     Examples
     --------
@@ -108,18 +121,20 @@ class set:
 
     """
 
-    config: dict[str, float]
-    _record: list[tuple[Literal["insert", "replace"], str, float | None]]
+    config: dict[str, Any]
+    _record: list[tuple[Literal["insert", "replace"], str, float | str | None]]
 
     def __init__(
         self,
-        **kwargs: float,
+        **kwargs: float | str,
     ):
         self.config = config
         self._record = []
 
         for key, value in kwargs.items():
-            self._assign(key.upper(), float(value), config)
+            # values with units (e.g. "50 km", see tintx.units) stay strings
+            keep = isinstance(value, str) and has_unit(value)
+            self._assign(key.upper(), value if keep else float(value), config)
 
     def __enter__(self) -> set:
         return self
@@ -147,8 +162,8 @@ class set:
     def _assign(
         self,
         key: str,
-        value: float,
-        cfg: dict[str, float],
+        value: float | str,
+        cfg: dict[str, Any],
         record: bool = True,
     ) -> None:
         """Set ``cfg[key] = value``, recorded for the rollback of ``with``.
@@ -157,8 +172,8 @@ class set:
         ----------
         key : str
             Name of the parameter (upper case).
-        value : float
-            New value.
+        value : float or str
+            New value (a string has a unit, see :mod:`tintx.units`).
         cfg : dict
             The configuration to change.
         record : bool, optional

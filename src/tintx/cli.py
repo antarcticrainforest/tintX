@@ -10,11 +10,29 @@ import click
 import xarray as xr
 
 from tintx import RunDirectory, __version__
+from tintx.units import parse
 
 CONTEXT_SETTINGS = dict(
     help_option_names=["-h", "--help"],
 )
 PROG_NAME = "tintx"
+
+
+class Quantity(click.ParamType):
+    """A number, or a number with a unit (see :mod:`tintx.units`)."""
+
+    name = "quantity"
+
+    def convert(self, value: Any, param: Any, ctx: Any) -> float | str:
+        """Return a float for a plain number, else the checked string."""
+        try:
+            number, unit = parse(value)
+        except ValueError as error:
+            self.fail(str(error), param, ctx)
+        return number if unit is None else str(value)
+
+
+QUANTITY = Quantity()
 
 
 @click.group(context_settings=CONTEXT_SETTINGS)
@@ -220,26 +238,31 @@ def plot(
 )
 @click.option(
     "--min-size",
-    type=click.FLOAT,
+    type=QUANTITY,
     default=None,
-    help="Minimum object size in km² (grid cells with --legacy). [default: 8]",
+    help=(
+        "Minimum object size: km², or with a unit, e.g. '20 cells', '100 km2', "
+        "'0.1 deg2' (grid cells with --legacy). [default: 8]"
+    ),
 )
 @click.option(
     "--search-margin",
-    type=click.FLOAT,
+    type=QUANTITY,
     default=None,
     help=(
-        "Radius of the search box around the predicted centre, in metres. "
-        "[default: 4 grid cells, at least 4000 m; 250 with --legacy]"
+        "Radius of the search box around the predicted centre: metres, or "
+        "e.g. '50 km', '4 cells', '0.5 deg'. "
+        "[default: 4 cells, at least 4000 m; 250 with --legacy]"
     ),
 )
 @click.option(
     "--flow-margin",
-    type=click.FLOAT,
+    type=QUANTITY,
     default=None,
     help=(
-        "Margin around an object for the local phase correlation, in metres. "
-        "[default: 10 grid cells, at least 10000 m; 750 with --legacy]"
+        "Margin around an object for the local phase correlation: metres, or "
+        "e.g. '100 km', '10 cells', '1 deg'. "
+        "[default: 10 cells, at least 10000 m; 750 with --legacy]"
     ),
 )
 @click.option(
@@ -250,15 +273,18 @@ def plot(
 )
 @click.option(
     "--max-flow-mag",
-    type=click.FLOAT,
+    type=QUANTITY,
     default=None,
-    help="Maximum global shift in m/s. [default: 50]",
+    help="Maximum global shift: m/s, or e.g. '180 km/h', '2 cells/h'. [default: 50]",
 )
 @click.option(
     "--max-shift-disp",
-    type=click.FLOAT,
+    type=QUANTITY,
     default=None,
-    help="Maximum difference in m/s of two shifts that agree. [default: 15]",
+    help=(
+        "Maximum difference of two shifts that agree: m/s, or e.g. '54 km/h'. "
+        "[default: 15]"
+    ),
 )
 @click.option(
     "--gs-alt",
@@ -268,11 +294,11 @@ def plot(
 )
 @click.option(
     "--iso-smooth",
-    type=click.FLOAT,
+    type=QUANTITY,
     default=None,
     help=(
-        "Gaussian smoothing (grid cells) before the peak count of the "
-        "isolation test. [default: 3, 4 with --legacy]"
+        "Gaussian smoothing before the peak count of the isolation test: "
+        "grid cells, or e.g. '10 km'. [default: 3, 4 with --legacy]"
     ),
 )
 @click.option(
@@ -312,7 +338,7 @@ def track(
     legacy: bool = False,
     merge_split: float | None = None,
     periodic: str = "auto",
-    **parameters: float | None,
+    **parameters: float | str | None,
 ) -> None:
     """Apply the tintX tracking algorithm.
 

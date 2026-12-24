@@ -373,6 +373,7 @@ struct HealpixTracker {
     inner: SphereInner,
     cells: usize,
     levels: usize,
+    params: Params,
 }
 
 fn flat<T: Sample + numpy::Element>(
@@ -461,7 +462,24 @@ impl HealpixTracker {
             inner,
             cells: n,
             levels: levels.max(1),
+            params,
         })
+    }
+
+    /// The tuning parameters used (dict).
+    #[getter]
+    fn params<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let p = &self.params;
+        let d = PyDict::new(py);
+        d.set_item("field_thresh", p.field_thresh)?;
+        d.set_item("iso_thresh", p.iso_thresh)?;
+        d.set_item("iso_smooth", p.iso_smooth)?;
+        d.set_item("min_size", p.min_size)?;
+        d.set_item("search_margin", p.search_margin)?;
+        d.set_item("flow_margin", p.flow_margin)?;
+        d.set_item("max_disparity", p.max_disparity)?;
+        d.set_item("max_flow_mag", p.max_flow_mag)?;
+        Ok(d)
     }
 
     /// Add the next frame (array of shape (levels, cells) or (cells,)).
