@@ -1,0 +1,494 @@
+"""Tracking with the Rust core of tintX.
+
+The tracking itself runs in Rust (``tintx._core``); this module converts
+xarray data to frames, cell sizes and the track table.
+
+Two trackers are available:
+
+* :class:`RegularTracker` for regular grids (latitude-longitude or
+  projected coordinates), the TINT algorithm with phase correlation.
+* :class:`HealpixTracker` for nested HEALPix grids (global or regional),
+  with the motion taken from the track history.
+
+Both take frames one by one, so data of any length can be tracked with the
+memory of two frames.
+
+Examples
+--------
+Track a field that moves by one column per step on a 1 km grid:
+
+>>> import numpy as np
+>>> from tintx.core import RegularTracker
+>>> tracker = RegularTracker(40, 40, dy=1000.0, dx=1000.0, field_thresh=0.5, min_size=4)
+>>> for step in range(3):
+...     frame = np.zeros((40, 40), dtype="float32")
+...     frame[10:17, 5 + step:12 + step] = 2.0
+...     tracker.push(frame, 600.0 * step)
+>>> table = tracker.finish()
+>>> table[["scan", "uid", "grid_x", "area"]].to_numpy().tolist()
+[[0.0, 0.0, 8.0, 49.0], [1.0, 0.0, 9.0, 49.0], [2.0, 0.0, 10.0, 49.0]]
+
+The same in the legacy mode, which reproduces the Python tintX (lengths are
+divided by the number of rows and columns there):
+
+>>> legacy = RegularTracker(40, 40, legacy=True, field_thresh=0.5, min_size=4)
+>>> legacy.legacy
+True
+
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Union
+
+import numpy as np
+import pandas as pd
+
+from . import _core
+
+__all__ = [
+    "EARTH_RADIUS",
+    "HealpixTracker",
+    "RegularTracker",
+    "cell_sizes",
+    "prefetch",
+]
+
+EARTH_RADIUS = 6_371_008.8
+"""Mean radius of the Earth in metres (IUGG)."""
+
+ArrayLike = Union[np.ndarray, "Any"]
+
+
+def _haversine(
+    lon1: np.ndarray, lat1: np.ndarray, lon2: np.ndarray, lat2: np.ndarray
+) -> np.ndarray:
+    lon1, lat1, lon2, lat2 = map(np.radians, (lon1, lat1, lon2, lat2))
+    a = (
+        np.sin((lat2 - lat1) / 2) ** 2
+        + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
+    )
+    return 2 * EARTH_RADIUS * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
+
+
+def cell_sizes(
+    x: np.ndarray, y: np.ndarray, *, geographic: bool = True
+) -> tuple[np.ndarray, np.ndarray]:
+    """Cell size of every row in metres: ``(dy, dx)``.
+
+    Parameters
+    ----------
+    x, y:
+        Coordinates of the cell centres, 1-D (``x`` along the columns,
+        ``y`` along the rows) or 2-D of shape ``(rows, cols)``.
+    geographic:
+        ``True`` if the coordinates are longitudes and latitudes in degrees,
+        ``False`` for projected coordinates in metres.
+
+    Returns
+    -------
+    dy, dx: numpy.ndarray
+        One value per row, the mean over the columns.
+
+    Examples
+    --------
+    A 0.25 degree grid: cells are about 27.8 km high everywhere and half as
+    wide at 60 degrees.
+
+    >>> import numpy as np
+    >>> lon = np.arange(0, 10, 0.25)
+    >>> lat = np.array([0.0, 0.25, 59.75, 60.0])
+    >>> dy, dx = cell_sizes(lon, lat)
+    >>> np.round(dy[0] / 1000, 1), np.round(dx[0] / 1000, 1), np.round(dx[3] / 1000, 1)
+    (np.float64(27.8), np.float64(27.8), np.float64(13.9))
+
+    Projected coordinates in metres:
+
+    >>> x = np.arange(0, 10_000, 2500.0)
+    >>> cell_sizes(x, x, geographic=False)[1].tolist()
+    [2500.0, 2500.0, 2500.0, 2500.0]
+
+    """
+    x = np.asarray(x, dtype=float)
+    y = np.asarray(y, dtype=float)
+    if x.ndim == 1 and y.ndim == 1:
+        x, y = np.meshgrid(x, y)
+    if x.shape != y.shape or x.ndim != 2:
+        raise ValueError("x and y must be 1-D or 2-D of the same shape")
+    rows, cols = x.shape
+    if rows < 2 or cols < 2:
+        raise ValueError("cell sizes need at least two rows and two columns")
+    if geographic:
+        along_rows = _haversine(x[1:], y[1:], x[:-1], y[:-1])
+        along_cols = _haversine(x[:, 1:], y[:, 1:], x[:, :-1], y[:, :-1])
+    else:
+        along_rows = np.hypot(x[1:] - x[:-1], y[1:] - y[:-1])
+        along_cols = np.hypot(x[:, 1:] - x[:, :-1], y[:, 1:] - y[:, :-1])
+    # one value per row: mean over the columns, neighbouring rows averaged
+    dy_mid = along_rows.mean(axis=1)
+    dy = np.empty(rows)
+    dy[0], dy[-1] = dy_mid[0], dy_mid[-1]
+    dy[1:-1] = 0.5 * (dy_mid[1:] + dy_mid[:-1])
+    dx = along_cols.mean(axis=1)
+    return dy, np.maximum(dx, 1e-3)
+
+
+def _seconds(time: Any) -> float:
+    """Seconds since 1970 of a numpy, pandas or cftime time."""
+    if isinstance(time, np.ndarray):
+        time = time.item() if time.ndim == 0 else time
+    if hasattr(time, "calendar"):
+        import cftime
+
+        return float(
+            cftime.date2num(time, "seconds since 1970-01-01", calendar=time.calendar)
+        )
+    return float(pd.Timestamp(time).value) / 1e9
+
+
+def prefetch(frames: Iterable[Any], depth: int = 1) -> Iterator[Any]:
+    """Iterate over ``frames`` while the next ones are loaded in a thread.
+
+    The trackers release the GIL while they work, so reading (e.g. from
+    dask, Zarr or netCDF) overlaps with the tracking.
+
+    Examples
+    --------
+    >>> list(prefetch(iter(range(4))))
+    [0, 1, 2, 3]
+
+    """
+    iterator = iter(frames)
+    sentinel = object()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = [pool.submit(next, iterator, sentinel) for _ in range(depth)]
+        while pending:
+            item = pending.pop(0).result()
+            if item is sentinel:
+                break
+            pending.append(pool.submit(next, iterator, sentinel))
+            yield item
+
+
+class RegularTracker:
+    """Track objects on a regular grid, frame by frame.
+
+    Parameters
+    ----------
+    rows, cols:
+        Shape of the frames.
+    dy, dx:
+        Cell size in metres along the rows and the columns: a number or one
+        value per row (see :func:`cell_sizes`). Not used with
+        ``legacy=True``.
+    legacy:
+        Reproduce the Python tintX exactly, including its errors: lengths
+        divided by the grid shape instead of the cell size, ``min_size`` in
+        cells, a phase correlation shift one cell too large, missing values
+        as 1e20 in the isolation test.
+    levels:
+        Number of fields per frame (e.g. vertical levels); objects are
+        detected where any level exceeds ``field_thresh``.
+    dtype:
+        ``"float32"`` or ``"float64"``: frames are converted to it.
+    outlines:
+        Compute the outline of every object (``geometry`` column).
+    **params:
+        Tuning parameters (``field_thresh``, ``iso_thresh``, ``iso_smooth``,
+        ``min_size``, ``search_margin``, ``flow_margin``, ``max_disparity``,
+        ``max_flow_mag``, ``max_shift_disp``), see :mod:`tintx.config`.
+        Defaults: those of the original TINT in true units, or of tintX
+        with ``legacy=True``. TINT's search and flow margins (4 km, 10 km)
+        are 4 and 10 cells of its 1 km radar grids; on coarser grids the
+        defaults are 4 and 10 cells (mean cell size), so that the search
+        box is never below the 5 cells the matching needs.
+
+    Examples
+    --------
+    Two objects, one moving right and one moving down:
+
+    >>> import numpy as np
+    >>> t = RegularTracker(30, 30, dy=2000.0, dx=2000.0, field_thresh=1, min_size=16,
+    ...                    search_margin=8000)
+    >>> for k in range(3):
+    ...     f = np.zeros((30, 30), dtype="float32")
+    ...     f[3:7, 3 + k:7 + k] = 5      # moves right
+    ...     f[15 + k:20 + k, 20:25] = 5  # moves down
+    ...     t.push(f, 300.0 * k)
+    >>> tracks = t.finish()
+    >>> tracks.groupby("uid").size().tolist()
+    [3, 3]
+    >>> t.cells_tracked
+    2
+
+    """
+
+    def __init__(
+        self,
+        rows: int,
+        cols: int,
+        *,
+        dy: float | np.ndarray | None = None,
+        dx: float | np.ndarray | None = None,
+        legacy: bool = False,
+        levels: int = 1,
+        dtype: str = "float32",
+        outlines: bool = False,
+        **params: float,
+    ) -> None:
+        self.shape = (int(rows), int(cols))
+        self.levels = int(levels)
+        self.dtype = np.dtype(dtype)
+        spacing: dict[str, Any] = {}
+        if not legacy:
+            if dy is None or dx is None:
+                raise ValueError(
+                    "dy and dx (cell sizes in metres) are needed, "
+                    "or legacy=True for the old tintX results"
+                )
+            spacing = {
+                "dy": np.broadcast_to(np.asarray(dy, float), (rows,)).copy(),
+                "dx": np.broadcast_to(np.asarray(dx, float), (rows,)).copy(),
+            }
+            given = {k.lower() for k in params}
+            cell = float(np.sqrt(np.mean(spacing["dy"]) * np.mean(spacing["dx"])))
+            if "search_margin" not in given:
+                params["search_margin"] = max(4000.0, 4 * cell)
+            if "flow_margin" not in given:
+                params["flow_margin"] = max(10_000.0, 10 * cell)
+        self._tracker = _core.RegularTracker(
+            int(rows),
+            int(cols),
+            legacy=legacy,
+            levels=self.levels,
+            dtype=self.dtype.name,
+            outlines=outlines,
+            **spacing,
+            **{k.lower(): float(v) for k, v in params.items()},
+        )
+        self._times: dict[float, Any] = {}
+        self._parts: list[pd.DataFrame] = []
+        self.params: dict[str, float] = dict(self._tracker.params)
+
+    @property
+    def legacy(self) -> bool:
+        """``True`` in the legacy mode."""
+        return bool(self._tracker.legacy)
+
+    @property
+    def cells_tracked(self) -> int:
+        """Number of tracks started so far."""
+        return int(self._tracker.cells_tracked)
+
+    @property
+    def timings(self) -> dict[str, float]:
+        """Seconds spent in the stages of the tracking."""
+        return dict(self._tracker.timings)
+
+    def push(self, frame: ArrayLike, time: Any) -> None:
+        """Add the next frame.
+
+        Parameters
+        ----------
+        frame:
+            Array of shape ``(rows, cols)`` or ``(levels, rows, cols)``;
+            NaN or masked values are missing.
+        time:
+            Time of the frame (numpy, pandas or cftime), increasing.
+
+        """
+        data = np.ma.filled(np.ma.asarray(frame, dtype=self.dtype), np.nan)
+        seconds = _seconds(time)
+        self._times[seconds] = time
+        self._tracker.push(np.ascontiguousarray(data), seconds)
+        self._collect()
+
+    def _collect(self) -> None:
+        table = self._tracker.take_table()
+        if len(table["uid"]):
+            self._parts.append(self._frame(table))
+
+    def _frame(self, t: dict[str, Any]) -> pd.DataFrame:
+        df = pd.DataFrame(
+            {
+                k: t[k]
+                for k in (
+                    "scan",
+                    "uid",
+                    "time",
+                    "obs_num",
+                    "grid_x",
+                    "grid_y",
+                    "row",
+                    "col",
+                    "area",
+                    "max",
+                    "mean",
+                    "isolated",
+                )
+            }
+        )
+        df["time"] = [self._times.get(s, s) for s in t["time"]]
+        if "outlines" in t and len(t["outlines"]) and t["outlines"][0] is not None:
+            df["outlines"] = t["outlines"]
+        return df
+
+    def finish(self) -> pd.DataFrame:
+        """Write the last frame and return all rows as a DataFrame.
+
+        Columns: ``scan``, ``uid``, ``time``, ``obs_num``, ``grid_x`` and
+        ``grid_y`` (centroid in cells), ``row`` and ``col`` (nearest cell),
+        ``area`` (cells), ``max``, ``mean``, ``isolated`` and, with
+        ``outlines=True``, ``outlines`` (corner coordinates in cells).
+        """
+        self._tracker.finish()
+        self._collect()
+        if not self._parts:
+            return self._frame(self._tracker.take_table())
+        return pd.concat(self._parts, ignore_index=True)
+
+
+class HealpixTracker:
+    """Track objects on a nested HEALPix grid, frame by frame.
+
+    The motion of an object comes from its track: its velocity in the last
+    step, else the mean velocity of the tracked objects within
+    ``flow_margin`` (m), else none. Objects of the next frame within
+    ``search_margin`` (m) of the predicted centre are candidates.
+
+    Parameters
+    ----------
+    depth:
+        HEALPix refinement level (``level_10`` is depth 10).
+    cells:
+        Nested indices of the cells of a regional grid, increasing; ``None``
+        for the whole sphere.
+    levels:
+        Number of fields per frame.
+    dtype:
+        ``"float32"`` or ``"float64"``.
+    keep_cells:
+        List the cells of every object (``cells`` column).
+    **params:
+        ``field_thresh``, ``min_size`` (km²), ``search_margin`` (m),
+        ``flow_margin`` (m), ``max_disparity``, ``max_flow_mag`` (m/s).
+
+    Examples
+    --------
+    A blob moving east along the equator at level 8 (cells of about 25 km):
+
+    >>> import numpy as np
+    >>> depth = 8
+    >>> t = HealpixTracker(depth, field_thresh=1.0, min_size=1000.0,
+    ...                    search_margin=60_000.0)
+    >>> npix = 12 * 4**depth
+    >>> lon, lat = _healpix_lonlat(depth, npix)
+    >>> for k in range(3):
+    ...     d = np.hypot(lon - (10 + 0.27 * k), lat)
+    ...     t.push(np.where(d < 0.7, 5.0, 0.0).astype("float32"), 3600.0 * k)
+    >>> tracks = t.finish()
+    >>> tracks.uid.unique().tolist()
+    [0]
+
+    """
+
+    def __init__(
+        self,
+        depth: int,
+        *,
+        cells: np.ndarray | None = None,
+        levels: int = 1,
+        dtype: str = "float32",
+        keep_cells: bool = False,
+        **params: float,
+    ) -> None:
+        self.depth = int(depth)
+        self.levels = int(levels)
+        self.dtype = np.dtype(dtype)
+        self._tracker = _core.HealpixTracker(
+            self.depth,
+            cells=None if cells is None else np.asarray(cells, dtype="uint64"),
+            levels=self.levels,
+            dtype=self.dtype.name,
+            keep_cells=keep_cells,
+            **{k.lower(): float(v) for k, v in params.items()},
+        )
+        self._times: dict[float, Any] = {}
+        self._parts: list[pd.DataFrame] = []
+
+    @property
+    def cells_tracked(self) -> int:
+        """Number of tracks started so far."""
+        return int(self._tracker.cells_tracked)
+
+    @property
+    def timings(self) -> dict[str, float]:
+        """Seconds spent in the stages of the tracking."""
+        return dict(self._tracker.timings)
+
+    def push(self, frame: ArrayLike, time: Any) -> None:
+        """Add the next frame: shape ``(cells,)`` or ``(levels, cells)``."""
+        data = np.ma.filled(np.ma.asarray(frame, dtype=self.dtype), np.nan)
+        seconds = _seconds(time)
+        self._times[seconds] = time
+        self._tracker.push(np.ascontiguousarray(data), seconds)
+        self._collect()
+
+    def _collect(self) -> None:
+        t = self._tracker.take_table()
+        if not len(t["uid"]):
+            return
+        df = pd.DataFrame(
+            {
+                k: t[k]
+                for k in (
+                    "scan",
+                    "uid",
+                    "time",
+                    "obs_num",
+                    "lon",
+                    "lat",
+                    "area",
+                    "area_km2",
+                    "max",
+                    "mean",
+                )
+            }
+        )
+        df["time"] = [self._times.get(s, s) for s in t["time"]]
+        df["u"] = t["velocity"][:, 0]
+        df["v"] = t["velocity"][:, 1]
+        df["motion"] = pd.Categorical.from_codes(
+            t["source"] + 1, ["last", "none", "own", "ambient"]
+        )
+        if "cells" in t:
+            df["cells"] = t["cells"]
+        self._parts.append(df)
+
+    def finish(self) -> pd.DataFrame:
+        """Write the last frame and return all rows as a DataFrame.
+
+        Columns: ``scan``, ``uid``, ``time``, ``obs_num``, ``lon``, ``lat``
+        (centre, degrees), ``area`` (cells), ``area_km2``, ``max``,
+        ``mean``, ``u`` and ``v`` (predicted velocity east and north, m/s),
+        ``motion`` (where the prediction came from) and, with
+        ``keep_cells=True``, ``cells``.
+        """
+        self._tracker.finish()
+        self._collect()
+        if not self._parts:
+            return pd.DataFrame()
+        return pd.concat(self._parts, ignore_index=True)
+
+
+def _healpix_lonlat(depth: int, npix: int) -> tuple[np.ndarray, np.ndarray]:
+    """Cell centres (degrees, longitude -180..180) of a nested HEALPix level."""
+    import healpix_geo.nested as hpn
+
+    lon, lat = hpn.healpix_to_lonlat(
+        np.arange(npix, dtype="uint64"), depth, ellipsoid="sphere"
+    )
+    lon = np.asarray(lon)
+    return np.where(lon > 180, lon - 360, lon), np.asarray(lat)

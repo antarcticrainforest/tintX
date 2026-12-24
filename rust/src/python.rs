@@ -219,6 +219,26 @@ impl RegularTracker {
         })
     }
 
+    /// The tuning parameters used (dict).
+    #[getter]
+    fn params<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let p = match &self.inner {
+            Inner::F32(t) => *t.params(),
+            Inner::F64(t) => *t.params(),
+        };
+        let d = PyDict::new(py);
+        d.set_item("field_thresh", p.field_thresh)?;
+        d.set_item("iso_thresh", p.iso_thresh)?;
+        d.set_item("iso_smooth", p.iso_smooth)?;
+        d.set_item("min_size", p.min_size)?;
+        d.set_item("search_margin", p.search_margin)?;
+        d.set_item("flow_margin", p.flow_margin)?;
+        d.set_item("max_disparity", p.max_disparity)?;
+        d.set_item("max_flow_mag", p.max_flow_mag)?;
+        d.set_item("max_shift_disp", p.max_shift_disp)?;
+        Ok(d)
+    }
+
     /// ``True`` if the tracker reproduces the Python tintX.
     #[getter]
     fn legacy(&self) -> bool {

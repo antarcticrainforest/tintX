@@ -28,6 +28,15 @@ from .visualization import full_domain, plot_traj
 
 __all__ = ["RunDirectory"]
 
+METRIC_DEFAULTS = {
+    "search_margin": 4000.0,
+    "flow_margin": 10000.0,
+    "iso_thresh": 8.0,
+    "iso_smooth": 3.0,
+}
+"""Defaults of the original TINT where tintX had values tuned to the legacy
+units (the margins are at least these, see :class:`tintx.core.RegularTracker`)."""
+
 
 class RunDirectory(Cell_tracks):
     """
@@ -207,6 +216,9 @@ class RunDirectory(Cell_tracks):
         centre: Optional[tuple[float, float]] = None,
         leave_bar: bool = True,
         flush: bool = True,
+        *,
+        legacy: bool = False,
+        engine: str = "rust",
         **tracking_parameters: float,
     ) -> int:
         """Apply the ``tint`` tracking algorithm.
@@ -223,7 +235,21 @@ class RunDirectory(Cell_tracks):
             Leave the progress bar after tracking is finished
         flush: bool, default: True
             Flush old tracking data. If false, the tracks will be added
-            to the existing ::method::`tracks` DataFrame.
+            to the existing ::method::`tracks` DataFrame (uids and scans
+            continue after the existing ones).
+        legacy: bool, default: False
+            Reproduce the results of tintX before the Rust core, including
+            its errors: lengths divided by the number of rows and columns
+            instead of the cell size, ``min_size`` in cells, a phase
+            correlation shift one cell too large. With ``legacy=False``
+            lengths are in metres (cell sizes from the coordinates) and
+            ``min_size`` in km²; unless set, ``iso_thresh`` and
+            ``iso_smooth`` are those of the original TINT (8, 3) and
+            ``search_margin`` and ``flow_margin`` 4 and 10 cells, at least
+            4000 m and 10000 m (see :class:`tintx.core.RegularTracker`).
+        engine: str, default: "rust"
+            ``"rust"`` for the Rust core, ``"python"`` for the old pure
+            Python implementation (always legacy, slow).
         **tracking_parameters: float
             Overwrite the tint tracking parameters with these values for this
             specific tracking. The defaults will be restored afterwards.
@@ -255,6 +281,14 @@ class RunDirectory(Cell_tracks):
             num_cells = run.get_tracks(field_thresh=0.01)
 
         """
+        if engine not in ("rust", "python"):
+            raise ValueError(f"engine must be 'rust' or 'python', not {engine!r}")
+        if engine == "rust":
+            with set_config(**tracking_parameters) as cfg:
+                parameters = cfg.config.copy()
+            return self._get_tracks_rust(
+                parameters, tracking_parameters, legacy, flush, leave_bar
+            )
         if flush:
             self.reset_tracks()
         parameters = self._parameters.get(self._track_hash(), {})
@@ -269,6 +303,108 @@ class RunDirectory(Cell_tracks):
                 num_tracks = self._get_tracks(self.grids, pbar, centre)
                 self._parameters[self._track_hash()] = cfg.config.copy()
             return num_tracks
+
+    def _get_tracks_rust(
+        self,
+        config: dict[str, float],
+        explicit: dict[str, float],
+        legacy: bool,
+        flush: bool,
+        leave_bar: bool,
+    ) -> int:
+        """Track with the Rust core and store the tracks DataFrame."""
+        import numpy as np
+        import shapely
+
+        from .config import DEFAULTS
+        from .core import RegularTracker, cell_sizes, prefetch
+
+        params = {k.lower(): float(v) for k, v in config.items()}
+        params.pop("gs_alt", None)
+        if not legacy:
+            # values tuned to the legacy units: use the defaults of the core
+            # (true units) unless the user set them
+            given = {k.lower() for k in explicit}
+            for key in METRIC_DEFAULTS:
+                if key not in given and params[key] == DEFAULTS[key.upper()]:
+                    del params[key]
+        grids = self.grids
+        first = next(grids)
+        levels, rows, cols = first.data.shape
+        lon, lat = np.asarray(first.lon.values), np.asarray(first.lat.values)
+        spacing: dict[str, Any] = {}
+        if not legacy:
+            geographic = pyproj.CRS(self.crs).is_geographic or (
+                np.nanmax(np.abs(lon)) <= 360 and np.nanmax(np.abs(lat)) <= 90
+            )
+            dy, dx = cell_sizes(lon, lat, geographic=geographic)
+            spacing = {"dy": dy, "dx": dx}
+        dtype = "float64" if first.data.dtype == np.float64 else "float32"
+        tracker = RegularTracker(
+            rows,
+            cols,
+            legacy=legacy,
+            levels=levels,
+            dtype=dtype,
+            outlines=True,
+            **spacing,
+            **params,
+        )
+        with tqdm(total=self.time.size, desc="Tracking", leave=leave_bar) as pbar:
+            tracker.push(first.data, first.time)
+            pbar.update()
+            for grid in prefetch(grids):
+                tracker.push(grid.data, grid.time)
+                pbar.update()
+            table = tracker.finish()
+        x, y = np.asarray(first.x.values, float), np.asarray(first.y.values, float)
+        x0, y0 = x.min(), y.min()
+        dxm = np.diff(x)[0] if x.size > 1 else 1.0
+        dym = np.diff(y)[0] if y.size > 1 else 1.0
+
+        def polygon(parts: list[Any]) -> Any:
+            polys = [
+                shapely.Polygon(
+                    np.c_[x0 + e[:, 0] * dxm, y0 + e[:, 1] * dym],
+                    [np.c_[x0 + h[:, 0] * dxm, y0 + h[:, 1] * dym] for h in holes],
+                )
+                for e, holes in parts
+            ]
+            return polys[0] if len(polys) == 1 else shapely.MultiPolygon(polys)
+
+        offset_uid, offset_scan = 0, 0
+        if not flush and len(self._tracks):
+            uids = self._tracks.index.get_level_values(1).astype(int)
+            offset_uid = int(uids.max()) + 1
+            offset_scan = int(self._tracks.index.get_level_values(0).max()) + 1
+        r, c = table["row"].to_numpy(), table["col"].to_numpy()
+        new = pd.DataFrame(
+            {
+                "scan": table["scan"].to_numpy(int) + offset_scan,
+                "uid": (table["uid"].to_numpy(int) + offset_uid).astype(str),
+                "time": table["time"],
+                "grid_x": table["grid_x"],
+                "grid_y": table["grid_y"],
+                "lon": np.round(lon[r, c] if lon.ndim == 2 else lon[c], 4),
+                "lat": np.round(lat[r, c] if lat.ndim == 2 else lat[r], 4),
+                "area": table["area"].astype(float),
+                "max": table["max"],
+                "mean": table["mean"],
+                "isolated": table["isolated"],
+                "geometry": [polygon(o) for o in table["outlines"]]
+                if "outlines" in table
+                else None,
+            }
+        ).set_index(["scan", "uid"])
+        if flush or not len(self._tracks):
+            self._tracks = new
+        else:
+            self._tracks = pd.concat([self._tracks, new])
+        stored = {k.upper(): v for k, v in tracker.params.items()}
+        stored["LEGACY"] = float(legacy)
+        self._parameters[self._track_hash()] = stored
+        self.timings = tracker.timings
+        return tracker.cells_tracked
 
     @property
     def grids(self) -> Iterator[GridType]:

@@ -79,9 +79,9 @@ class MetaData:
 
     def save(self, buffer: pd.io.pytables.Table) -> None:
         """Save attrs to a hdf5 store object."""
-        self.coords.to_hdf(buffer, "dims")
-        self.to_dataframe(self._x_coord).to_hdf(buffer, "x_coord")
-        self.to_dataframe(self._y_coord).to_hdf(buffer, "y_coord")
+        self.coords.to_hdf(buffer, key="dims")
+        self.to_dataframe(self._x_coord).to_hdf(buffer, key="x_coord")
+        self.to_dataframe(self._y_coord).to_hdf(buffer, key="y_coord")
         x_attrs = self.dataset[self._x_coord].attrs
         y_attrs = self.dataset[self._y_coord].attrs
         x_attrs["short_name"] = self._x_coord

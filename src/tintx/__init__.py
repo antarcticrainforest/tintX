@@ -12,9 +12,11 @@ instances of this :class:`RunDirectory` class.
 
 from tintx import config  # noqa: F401
 
+from . import accessor  # noqa: F401  (registers ds.tint and da.tint)
+from .core import HealpixTracker, RegularTracker
 from .reader import RunDirectory
 
-__all__ = ["RunDirectory", "config"]
+__all__ = ["HealpixTracker", "RegularTracker", "RunDirectory", "config"]
 
 from importlib.metadata import version as _version
 

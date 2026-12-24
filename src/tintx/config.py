@@ -60,6 +60,8 @@ config: dict[str, float] = dict(
     GS_ALT=1500.0,
 )
 global_config: dict[str, float] = config  # alias
+DEFAULTS: dict[str, float] = dict(config)
+"""The default values (not changed by :class:`set`)."""
 
 
 def get(key: str, default: Optional[float] = None) -> Optional[float]:
