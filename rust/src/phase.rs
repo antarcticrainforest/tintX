@@ -269,6 +269,10 @@ impl FftCache {
     /// assert_eq!(cache.shift(&s, &t, tintx_core::phase::Smoothing::Spectral,
     ///                        tintx_core::phase::PeakConvention::Exact), Some([0.0, 0.0]));
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `value` panics for a cell index below `rows * cols`.
     #[must_use]
     pub fn spectrum_with(
         &self,

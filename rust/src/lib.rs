@@ -16,7 +16,9 @@
 //! * [`lsap`]: optimal one-to-one assignment
 //! * [`isolation`]: isolated single-peak cells
 //! * [`polygon`]: object outlines
+//! * [`healpix`]: nested `HEALPix` grids (global or regional)
 //! * [`spacing`]: cell sizes in metres
+//! * [`sphere`]: tracking on `HEALPix` grids (motion from track history)
 //! * [`tracker`]: the frame-by-frame driver and the track table
 //!
 //! # Example
@@ -53,6 +55,7 @@
 //! ```
 
 pub mod grid;
+pub mod healpix;
 pub mod isolation;
 pub mod label;
 pub mod lsap;
@@ -62,6 +65,7 @@ pub mod phase;
 pub mod polygon;
 pub mod sample;
 pub mod spacing;
+pub mod sphere;
 pub mod tint;
 pub mod tracker;
 

@@ -1,8 +1,10 @@
 //! Python bindings (`tintx._core`).
 
 use crate::grid::RegularGrid;
+use crate::healpix::HealpixGrid;
 use crate::sample::Sample;
 use crate::spacing::Spacing;
+use crate::sphere::{MotionSource, SphereTracker};
 use crate::tint::Params;
 use crate::tracker::{Mode, Options, TrackTable, Tracker};
 use numpy::{PyArray1, PyArray2, PyReadonlyArrayDyn, PyUntypedArrayMethods};
@@ -294,9 +296,195 @@ impl RegularTracker {
     }
 }
 
+enum SphereInner {
+    F32(SphereTracker<f32>),
+    F64(SphereTracker<f64>),
+}
+
+/// Track objects on a nested `HEALPix` grid, frame by frame.
+///
+/// See ``tintx.core.HealpixTracker`` for the documented Python wrapper.
+#[pyclass(module = "tintx._core")]
+struct HealpixTracker {
+    inner: SphereInner,
+    cells: usize,
+    levels: usize,
+}
+
+fn flat<T: Sample + numpy::Element>(
+    array: &Bound<'_, PyAny>,
+    cells: usize,
+    levels: usize,
+) -> PyResult<Vec<T>> {
+    let array: PyReadonlyArrayDyn<'_, T> = array
+        .extract()
+        .map_err(|_| PyTypeError::new_err("frame must be a numpy array of the tracker's dtype"))?;
+    let shape = array.shape();
+    let ok = match shape {
+        [c] => levels == 1 && *c == cells,
+        [l, c] => *l == levels && *c == cells,
+        _ => false,
+    };
+    if !ok {
+        return Err(PyValueError::new_err(format!(
+            "frame has shape {shape:?}, expected ({levels}, {cells}) or ({cells},)"
+        )));
+    }
+    Ok(match array.as_slice() {
+        Ok(s) => s.to_vec(),
+        Err(_) => array.as_array().iter().copied().collect(),
+    })
+}
+
+#[pymethods]
+impl HealpixTracker {
+    #[new]
+    #[pyo3(signature = (
+        depth, *, cells = None, levels = 1, dtype = "float32", keep_cells = false,
+        field_thresh = None, min_size = None, search_margin = None, flow_margin = None,
+        max_disparity = None, max_flow_mag = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        depth: u8,
+        cells: Option<numpy::PyReadonlyArray1<'_, u64>>,
+        levels: usize,
+        dtype: &str,
+        keep_cells: bool,
+        field_thresh: Option<f64>,
+        min_size: Option<f64>,
+        search_margin: Option<f64>,
+        flow_margin: Option<f64>,
+        max_disparity: Option<f64>,
+        max_flow_mag: Option<f64>,
+    ) -> PyResult<Self> {
+        let d = Params::metric();
+        let params = Params {
+            field_thresh: field_thresh.unwrap_or(d.field_thresh),
+            min_size: min_size.unwrap_or(d.min_size),
+            search_margin: search_margin.unwrap_or(d.search_margin),
+            flow_margin: flow_margin.unwrap_or(d.flow_margin),
+            max_disparity: max_disparity.unwrap_or(d.max_disparity),
+            max_flow_mag: max_flow_mag.unwrap_or(d.max_flow_mag),
+            ..d
+        };
+        let grid = match cells {
+            None => HealpixGrid::global(depth),
+            Some(c) => HealpixGrid::new(depth, c.as_array().to_vec()),
+        }
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let n = grid.len_cells();
+        let inner = match dtype {
+            "float32" | "f4" => {
+                SphereInner::F32(SphereTracker::new(grid, levels, params, keep_cells))
+            }
+            "float64" | "f8" => {
+                SphereInner::F64(SphereTracker::new(grid, levels, params, keep_cells))
+            }
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "dtype must be float32 or float64, not {other}"
+                )));
+            }
+        };
+        Ok(Self {
+            inner,
+            cells: n,
+            levels: levels.max(1),
+        })
+    }
+
+    /// Add the next frame (array of shape (levels, cells) or (cells,)).
+    fn push(&mut self, py: Python<'_>, data: &Bound<'_, PyAny>, time: f64) -> PyResult<()> {
+        let (cells, levels) = (self.cells, self.levels);
+        let result = match &mut self.inner {
+            SphereInner::F32(t) => {
+                let v = flat::<f32>(data, cells, levels)?;
+                py.detach(|| t.push(v, time))
+            }
+            SphereInner::F64(t) => {
+                let v = flat::<f64>(data, cells, levels)?;
+                py.detach(|| t.push(v, time))
+            }
+        };
+        result.map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Write the objects of the last frame.
+    fn finish(&mut self, py: Python<'_>) {
+        match &mut self.inner {
+            SphereInner::F32(t) => py.detach(|| t.finish()),
+            SphereInner::F64(t) => py.detach(|| t.finish()),
+        }
+    }
+
+    /// Take the rows written so far as a dict of numpy arrays.
+    fn take_table<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let t = match &mut self.inner {
+            SphereInner::F32(t) => t.take_table(),
+            SphereInner::F64(t) => t.take_table(),
+        };
+        let d = PyDict::new(py);
+        d.set_item("scan", PyArray1::from_vec(py, t.scan))?;
+        d.set_item("uid", PyArray1::from_vec(py, t.uid))?;
+        d.set_item("time", PyArray1::from_vec(py, t.time))?;
+        d.set_item("obs_num", PyArray1::from_vec(py, t.obs_num))?;
+        d.set_item("lon", PyArray1::from_vec(py, t.lon))?;
+        d.set_item("lat", PyArray1::from_vec(py, t.lat))?;
+        d.set_item("area", PyArray1::from_vec(py, t.area))?;
+        d.set_item("area_km2", PyArray1::from_vec(py, t.area_km2))?;
+        d.set_item("max", PyArray1::from_vec(py, t.max))?;
+        d.set_item("mean", PyArray1::from_vec(py, t.mean))?;
+        d.set_item("velocity", pairs(py, t.velocity.into_iter()))?;
+        let source: Vec<i8> = t
+            .source
+            .iter()
+            .map(|s| match s {
+                Some(MotionSource::Own) => 1,
+                Some(MotionSource::Ambient) => 2,
+                Some(MotionSource::None) => 0,
+                None => -1,
+            })
+            .collect();
+        d.set_item("source", PyArray1::from_vec(py, source))?;
+        if !t.cells.is_empty() {
+            let list = PyList::empty(py);
+            for c in t.cells {
+                list.append(PyArray1::from_vec(py, c))?;
+            }
+            d.set_item("cells", list)?;
+        }
+        Ok(d)
+    }
+
+    /// Seconds spent in the stages of the tracking.
+    #[getter]
+    fn timings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let t = match &self.inner {
+            SphereInner::F32(t) => t.timings(),
+            SphereInner::F64(t) => t.timings(),
+        };
+        let d = PyDict::new(py);
+        d.set_item("detect", t.detect.as_secs_f64())?;
+        d.set_item("matching", t.matching.as_secs_f64())?;
+        d.set_item("write", t.write.as_secs_f64())?;
+        Ok(d)
+    }
+
+    /// Number of tracks started so far.
+    #[getter]
+    fn cells_tracked(&self) -> u64 {
+        match &self.inner {
+            SphereInner::F32(t) => t.cells_tracked(),
+            SphereInner::F64(t) => t.cells_tracked(),
+        }
+    }
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RegularTracker>()?;
+    m.add_class::<HealpixTracker>()?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }
