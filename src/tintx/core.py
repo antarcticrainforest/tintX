@@ -372,8 +372,9 @@ class HealpixTracker:
     keep_cells:
         List the cells of every object (``cells`` column).
     **params:
-        ``field_thresh``, ``min_size`` (km²), ``search_margin`` (m),
-        ``flow_margin`` (m), ``max_disparity``, ``max_flow_mag`` (m/s).
+        ``field_thresh``, ``iso_thresh``, ``iso_smooth`` (cells),
+        ``min_size`` (km²), ``search_margin`` (m), ``flow_margin`` (m),
+        ``max_disparity``, ``max_flow_mag`` (m/s).
 
     Examples
     --------
@@ -454,6 +455,7 @@ class HealpixTracker:
                     "area_km2",
                     "max",
                     "mean",
+                    "isolated",
                 )
             }
         )
@@ -472,7 +474,8 @@ class HealpixTracker:
 
         Columns: ``scan``, ``uid``, ``time``, ``obs_num``, ``lon``, ``lat``
         (centre, degrees), ``area`` (cells), ``area_km2``, ``max``,
-        ``mean``, ``u`` and ``v`` (predicted velocity east and north, m/s),
+        ``mean``, ``isolated``, ``u`` and ``v`` (predicted velocity east and
+        north, m/s),
         ``motion`` (where the prediction came from) and, with
         ``keep_cells=True``, ``cells``.
         """

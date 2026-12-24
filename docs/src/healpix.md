@@ -57,6 +57,12 @@ The steps are those of TINT, adapted to the sphere:
    the predicted centre are candidates. The cost is the great circle distance
    in cells plus the size change, as in TINT, and the assignment is solved
    exactly (Hungarian method) on each group of objects that compete.
+4. **Isolation.** As on regular grids: no other object may be connected to
+   the object by cells above `iso_thresh`, and the field smoothed with a
+   Gaussian of `iso_smooth` cells may have only one maximum there (compared
+   with the 8 neighbours). The smoothing is a diffusion: ⌈2.5 σ²⌉ steps of the
+   mean of a cell and its 4 edge neighbours, computed only around candidate
+   regions.
 
 ## Columns of the tracks
 
@@ -68,6 +74,7 @@ The steps are those of TINT, adapted to the sphere:
 | `lon`, `lat` | centre of the object (degrees, area weighted on the sphere) |
 | `area`, `area_km2` | size in cells and in km² |
 | `max`, `mean` | maximum and mean of the field |
+| `isolated` | result of the isolation test |
 | `u`, `v` | velocity east and north (m/s) used for the prediction |
 | `motion` | where `u`, `v` came from: `own`, `ambient`, `none`, `last` (last frame) |
 
@@ -76,11 +83,10 @@ object are listed in a `cells` column.
 
 ## Not yet available on HEALPix
 
-- The isolation test (`isolated` column).
 - Outlines (`geometry`); use `keep_cells=True` instead.
 - `RunDirectory` plotting and animation.
 
 ## Performance
 
 One day of CMORPH at level 10 (12.6 million cells, 48 half-hourly steps) takes
-7.5 s and 265 MiB, with 10 042 tracks. See [Performance](performance.md).
+8.8 s and 370 MiB, with 10 042 tracks. See [Performance](performance.md).

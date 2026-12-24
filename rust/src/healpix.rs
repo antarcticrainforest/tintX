@@ -207,6 +207,31 @@ impl HealpixGrid {
         ]
     }
 
+    /// Nested indices of all neighbours of `hash`, across edges and corners
+    /// (8, or 7 at the corners of the base cells), on the whole sphere.
+    #[must_use]
+    pub fn all_neighbours(&self, hash: u64) -> Vec<u64> {
+        let d = u32::from(self.depth);
+        let nside = 1u64 << d;
+        let base = hash >> (2 * d);
+        let local = hash & ((1u64 << (2 * d)) - 1);
+        let (x, y) = (compact(local), compact(local >> 1));
+        if x > 0 && x + 1 < nside && y > 0 && y + 1 < nside {
+            let at = |x: u64, y: u64| (base << (2 * d)) | spread(x) | (spread(y) << 1);
+            return vec![
+                at(x - 1, y - 1),
+                at(x - 1, y),
+                at(x - 1, y + 1),
+                at(x, y - 1),
+                at(x, y + 1),
+                at(x + 1, y - 1),
+                at(x + 1, y),
+                at(x + 1, y + 1),
+            ];
+        }
+        nested::neighbours(self.depth, hash, false).values_vec()
+    }
+
     /// Positions of the edge neighbours of cell `i` that are in the grid.
     #[must_use]
     pub fn neighbours(&self, i: usize) -> Vec<usize> {
@@ -268,6 +293,21 @@ mod tests {
                 expected.sort_unstable();
                 got.sort_unstable();
                 assert_eq!(got, expected, "depth {depth} cell {hash}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_neighbours_match_cdshealpix() {
+        for depth in [1u8, 4, 7] {
+            let grid = HealpixGrid::global(depth).unwrap();
+            let n = 12 * 4u64.pow(u32::from(depth));
+            for hash in (0..n).step_by(((n / 997) as usize).max(1)) {
+                let mut ours = grid.all_neighbours(hash);
+                let mut theirs = nested::neighbours(depth, hash, false).values_vec();
+                ours.sort_unstable();
+                theirs.sort_unstable();
+                assert_eq!(ours, theirs, "depth {depth} hash {hash}");
             }
         }
     }

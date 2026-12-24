@@ -361,8 +361,8 @@ impl HealpixTracker {
     #[new]
     #[pyo3(signature = (
         depth, *, cells = None, levels = 1, dtype = "float32", keep_cells = false,
-        field_thresh = None, min_size = None, search_margin = None, flow_margin = None,
-        max_disparity = None, max_flow_mag = None,
+        field_thresh = None, iso_thresh = None, iso_smooth = None, min_size = None,
+        search_margin = None, flow_margin = None, max_disparity = None, max_flow_mag = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -372,6 +372,8 @@ impl HealpixTracker {
         dtype: &str,
         keep_cells: bool,
         field_thresh: Option<f64>,
+        iso_thresh: Option<f64>,
+        iso_smooth: Option<f64>,
         min_size: Option<f64>,
         search_margin: Option<f64>,
         flow_margin: Option<f64>,
@@ -381,6 +383,8 @@ impl HealpixTracker {
         let d = Params::metric();
         let params = Params {
             field_thresh: field_thresh.unwrap_or(d.field_thresh),
+            iso_thresh: iso_thresh.unwrap_or(d.iso_thresh),
+            iso_smooth: iso_smooth.unwrap_or(d.iso_smooth),
             min_size: min_size.unwrap_or(d.min_size),
             search_margin: search_margin.unwrap_or(d.search_margin),
             flow_margin: flow_margin.unwrap_or(d.flow_margin),
@@ -467,6 +471,7 @@ impl HealpixTracker {
             })
             .collect();
         d.set_item("source", PyArray1::from_vec(py, source))?;
+        d.set_item("isolated", PyArray1::from_vec(py, t.isolated))?;
         if !t.cells.is_empty() {
             let list = PyList::empty(py);
             for c in t.cells {
@@ -487,6 +492,7 @@ impl HealpixTracker {
         let d = PyDict::new(py);
         d.set_item("detect", t.detect.as_secs_f64())?;
         d.set_item("matching", t.matching.as_secs_f64())?;
+        d.set_item("isolation", t.isolation.as_secs_f64())?;
         d.set_item("write", t.write.as_secs_f64())?;
         Ok(d)
     }

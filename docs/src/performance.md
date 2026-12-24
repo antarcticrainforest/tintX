@@ -35,9 +35,11 @@ isolation test 1.13 s, writing (centroids, outlines) 0.14 s.
 
 | case | cells | steps | time | memory | tracks |
 |---|---|---|---|---|---|
-| CMORPH, level 10, global | 12.6 million | 48 | 7.5 s | 265 MiB | 10 042 |
+| CMORPH, level 10, global | 12.6 million | 48 | 8.8 s | 370 MiB | 10 042 |
 
-Detection takes 4.8 s of it (100 ms per frame), matching 0.2 s.
+Detection takes 5.1 s of it (100 ms per frame), the isolation test 0.7 s,
+matching 0.3 s. The isolation test grows the regions above `iso_thresh` from
+the objects, so it never visits most of the sphere.
 
 ## What makes it fast
 

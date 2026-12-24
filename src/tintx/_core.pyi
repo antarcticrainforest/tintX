@@ -52,6 +52,8 @@ class HealpixTracker:
         dtype: str = "float32",
         keep_cells: bool = False,
         field_thresh: float | None = None,
+        iso_thresh: float | None = None,
+        iso_smooth: float | None = None,
         min_size: float | None = None,
         search_margin: float | None = None,
         flow_margin: float | None = None,

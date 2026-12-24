@@ -12,6 +12,13 @@
 //! the predicted centre are scored by distance (in cells) and size change,
 //! and the best one-to-one assignment decides the matches, as on the regular
 //! grid. Lengths are in metres, areas in km².
+//!
+//! The isolation test is that of the regular grid: an object is isolated if
+//! no other object is connected to it by cells above `iso_thresh` and the
+//! field, smoothed with a Gaussian of `iso_smooth` cells, has one maximum in
+//! that region. The smoothing is a diffusion with the 4 edge neighbours
+//! ([`diffusion_steps`] steps of the 5 point mean), computed only around
+//! the candidate regions.
 
 use crate::healpix::{EARTH_RADIUS, HealpixGrid};
 use crate::label::{Labels, label};
@@ -20,6 +27,7 @@ use crate::sample::{Sample, nan_max_mean};
 use crate::tint::{LARGE_NUM, Params};
 use crate::tracker::TrackError;
 use rayon::prelude::*;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// How the prediction of an object was made.
@@ -61,26 +69,189 @@ struct Objects {
     shapes: Vec<SphereObject>,
 }
 
+/// Cells of every labelled region, grouped: region `i` (label `i + 1`) is
+/// `cells[offsets[i]..offsets[i + 1]]`, cells in increasing order.
+fn group(labels: &Labels) -> (Vec<usize>, Vec<u32>) {
+    let n = labels.count as usize;
+    let mut offsets = vec![0usize; n + 1];
+    for &l in &labels.labels {
+        if l != 0 {
+            offsets[l as usize] += 1;
+        }
+    }
+    for i in 1..=n {
+        offsets[i] += offsets[i - 1];
+    }
+    let mut fill = offsets.clone();
+    let mut cells = vec![0u32; offsets[n]];
+    for (c, &l) in labels.labels.iter().enumerate() {
+        if l != 0 {
+            cells[fill[l as usize - 1]] = c as u32;
+            fill[l as usize - 1] += 1;
+        }
+    }
+    (offsets, cells)
+}
+
+/// Number of steps of the 5 point mean (a cell and its 4 edge neighbours)
+/// that smooth like a Gaussian of `sigma` cells: each step adds a variance of
+/// 2/5 cell² per axis.
+///
+/// ```
+/// assert_eq!(tintx_core::sphere::diffusion_steps(3.0), 23);
+/// assert_eq!(tintx_core::sphere::diffusion_steps(0.0), 0);
+/// ```
+#[must_use]
+pub fn diffusion_steps(sigma: f64) -> usize {
+    (2.5 * sigma * sigma).ceil().max(0.0) as usize
+}
+
+/// The isolation test of every object of `objects` on the field `value`
+/// (missing values as 0). The regions above `iso_thresh` are grown from the
+/// object cells, so cells away from objects are never visited. `visit` is a
+/// buffer of one entry per grid cell, `u32::MAX` on entry and on return.
+fn isolated(
+    grid: &HealpixGrid,
+    value: &(impl Fn(usize) -> f64 + Sync),
+    objects: &Objects,
+    params: &Params,
+    visit: &mut [u32],
+) -> Vec<bool> {
+    let above = |c: usize| value(c) > params.iso_thresh;
+    let mut regions: Vec<Vec<u32>> = Vec::new();
+    for &start in &objects.cells {
+        if visit[start as usize] != u32::MAX || !above(start as usize) {
+            continue;
+        }
+        let id = regions.len() as u32;
+        visit[start as usize] = id;
+        let mut cells = vec![start];
+        let mut k = 0;
+        while k < cells.len() {
+            let c = cells[k] as usize;
+            k += 1;
+            for nb in grid.edge_neighbours(grid.hash(c)) {
+                if let Some(j) = grid.index_of(nb) {
+                    if visit[j] == u32::MAX && above(j) {
+                        visit[j] = id;
+                        cells.push(j as u32);
+                    }
+                }
+            }
+        }
+        regions.push(cells);
+    }
+    for r in &regions {
+        for &c in r {
+            visit[c as usize] = u32::MAX;
+        }
+    }
+    let area = grid.cell_area_km2();
+    let steps = diffusion_steps(params.iso_smooth);
+    let labels = &objects.labels.labels;
+    let results: Vec<Option<(u32, bool)>> = regions
+        .par_iter()
+        .with_min_len(1)
+        .map(|own| {
+            if (own.len() as f64) * area < params.min_size {
+                return None;
+            }
+            let mut object = 0u32;
+            for &c in own {
+                let l = labels[c as usize];
+                if l != 0 && l != object {
+                    if object != 0 {
+                        return None; // two objects in one region
+                    }
+                    object = l;
+                }
+            }
+            (object != 0).then(|| (object, single_max(grid, value, own, steps)))
+        })
+        .collect();
+    let mut out = vec![false; objects.len()];
+    for (object, single) in results.into_iter().flatten() {
+        out[object as usize - 1] = single;
+    }
+    out
+}
+
+/// `true` if the smoothed field has at most one maximum (larger than its 8
+/// neighbours, ties to the smaller index) in `region`.
+fn single_max(
+    grid: &HealpixGrid,
+    value: &(impl Fn(usize) -> f64 + Sync),
+    region: &[u32],
+    steps: usize,
+) -> bool {
+    // the region and enough rings around it that the smoothing of the region
+    // and of its corner neighbours is that of the whole grid
+    let rings = steps + 3;
+    let mut hashes: Vec<u64> = region.iter().map(|&c| grid.hash(c as usize)).collect();
+    let mut local: HashMap<u64, u32> = hashes
+        .iter()
+        .enumerate()
+        .map(|(i, &h)| (h, i as u32))
+        .collect();
+    let mut frontier = hashes.clone();
+    for _ in 0..rings {
+        let mut next = Vec::new();
+        for &h in &frontier {
+            for nb in grid.edge_neighbours(h) {
+                if grid.index_of(nb).is_some() && !local.contains_key(&nb) {
+                    local.insert(nb, hashes.len() as u32);
+                    hashes.push(nb);
+                    next.push(nb);
+                }
+            }
+        }
+        frontier = next;
+    }
+    // outside the halo or the grid a cell keeps its own value
+    let neighbours: Vec<[u32; 4]> = hashes
+        .iter()
+        .enumerate()
+        .map(|(i, &h)| {
+            grid.edge_neighbours(h)
+                .map(|nb| local.get(&nb).copied().unwrap_or(i as u32))
+        })
+        .collect();
+    let mut g: Vec<f64> = hashes
+        .iter()
+        .map(|&h| grid.index_of(h).map_or(0.0, value))
+        .collect();
+    let mut next = vec![0.0; g.len()];
+    for _ in 0..steps {
+        for (i, nb) in neighbours.iter().enumerate() {
+            next[i] = (g[i] + nb.iter().map(|&j| g[j as usize]).sum::<f64>()) / 5.0;
+        }
+        std::mem::swap(&mut g, &mut next);
+    }
+    let mut maxima = 0;
+    for (i, &h) in hashes.iter().enumerate().take(region.len()) {
+        let is_max = grid.all_neighbours(h).into_iter().all(|nb| {
+            local
+                .get(&nb)
+                .is_none_or(|&j| match g[i].total_cmp(&g[j as usize]) {
+                    std::cmp::Ordering::Greater => true,
+                    std::cmp::Ordering::Equal => h < nb,
+                    std::cmp::Ordering::Less => false,
+                })
+        });
+        if is_max {
+            maxima += 1;
+            if maxima > 1 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl Objects {
     fn new(grid: &HealpixGrid, labels: Labels) -> Self {
         let n = labels.count as usize;
-        let mut offsets = vec![0usize; n + 1];
-        for &l in &labels.labels {
-            if l != 0 {
-                offsets[l as usize] += 1;
-            }
-        }
-        for i in 1..=n {
-            offsets[i] += offsets[i - 1];
-        }
-        let mut fill = offsets.clone();
-        let mut cells = vec![0u32; offsets[n]];
-        for (c, &l) in labels.labels.iter().enumerate() {
-            if l != 0 {
-                cells[fill[l as usize - 1]] = c as u32;
-                fill[l as usize - 1] += 1;
-            }
-        }
+        let (offsets, cells) = group(&labels);
         let shapes = (0..n)
             .into_par_iter()
             .map(|i| {
@@ -346,6 +517,8 @@ pub struct SphereTable {
     pub velocity: Vec<[f64; 2]>,
     /// Where the predicted motion came from.
     pub source: Vec<Option<MotionSource>>,
+    /// Result of the isolation test.
+    pub isolated: Vec<bool>,
     /// Nested indices of the cells of each object (if requested).
     pub cells: Vec<Vec<u64>>,
 }
@@ -371,6 +544,8 @@ pub struct SphereTimings {
     pub detect: Duration,
     /// Prediction, search and assignment.
     pub matching: Duration,
+    /// The isolation test.
+    pub isolation: Duration,
     /// Writing the rows.
     pub write: Duration,
 }
@@ -443,6 +618,8 @@ pub struct SphereTracker<T: Sample> {
     next_uid: u64,
     table: SphereTable,
     timings: SphereTimings,
+    /// Scratch buffer of the isolation test, one entry per cell.
+    visit: Vec<u32>,
 }
 
 impl<T: Sample> SphereTracker<T> {
@@ -462,6 +639,7 @@ impl<T: Sample> SphereTracker<T> {
             next_uid: 0,
             table: SphereTable::default(),
             timings: SphereTimings::default(),
+            visit: Vec::new(),
         }
     }
 
@@ -694,6 +872,21 @@ impl<T: Sample> SphereTracker<T> {
                 nan_max_mean(&values)
             })
             .collect();
+        let started = Instant::now();
+        let levels = self.levels;
+        let data = &frame.data;
+        let value = move |c: usize| {
+            (0..levels)
+                .map(|l| data[l * n + c])
+                .filter(|v| !v.is_missing())
+                .map(Sample::to_f64)
+                .fold(0.0, f64::max)
+        };
+        if self.visit.len() != n {
+            self.visit = vec![u32::MAX; n];
+        }
+        let iso = isolated(&self.grid, &value, o, &self.params, &mut self.visit);
+        self.timings.isolation += started.elapsed();
         let t = &mut self.table;
         for (i, shape) in o.shapes.iter().enumerate() {
             let (lon, lat) = shape.lon_lat();
@@ -712,6 +905,7 @@ impl<T: Sample> SphereTracker<T> {
                 .map_or(([f64::NAN; 2], None), |&(v, s)| (v, Some(s)));
             t.velocity.push(v);
             t.source.push(s);
+            t.isolated.push(iso[i]);
             if self.keep_cells {
                 t.cells.push(
                     o.cells(i)
@@ -721,7 +915,6 @@ impl<T: Sample> SphereTracker<T> {
                 );
             }
         }
-        let _ = &o.labels;
     }
 }
 
@@ -800,5 +993,90 @@ mod tests {
             let sparse = match_sparse(&candidates, n2, 999.0);
             assert_eq!(total(&sparse), total(&dense), "{candidates:?}");
         }
+    }
+
+    /// A field of Gaussian bumps `(lon, lat, width in m, height)` plus `base`
+    /// where the sum exceeds `cut`.
+    fn bumps(grid: &HealpixGrid, list: &[(f64, f64, f64, f64)]) -> Vec<f64> {
+        (0..grid.len_cells())
+            .map(|i| {
+                let p = grid.unit_vector(i);
+                list.iter()
+                    .map(|&(lon, lat, w, h)| {
+                        let (lon, lat) = (lon.to_radians(), lat.to_radians());
+                        let c = [lat.cos() * lon.cos(), lat.cos() * lon.sin(), lat.sin()];
+                        let d = distance(p, c) / w;
+                        h * (-0.5 * d * d).exp()
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn isolation_on_the_sphere() {
+        let grid = HealpixGrid::global(8).unwrap(); // cells of about 25 km
+        let params = Params {
+            field_thresh: 3.0,
+            iso_thresh: 1.5,
+            iso_smooth: 1.0,
+            min_size: 500.0,
+            ..Params::metric()
+        };
+        let field = bumps(
+            &grid,
+            &[
+                // a single bump: isolated
+                (10.0, 0.0, 60_000.0, 10.0),
+                // two peaks 300 km apart in one object: not isolated
+                (40.0, 20.0, 60_000.0, 10.0),
+                (42.8, 20.0, 60_000.0, 10.0),
+                (41.4, 20.0, 120_000.0, 4.0),
+                // two objects joined by values above iso_thresh: neither
+                (80.0, -30.0, 50_000.0, 10.0),
+                (83.0, -30.0, 50_000.0, 10.0),
+                (81.5, -30.0, 150_000.0, 2.0),
+            ],
+        );
+        let mask: Vec<bool> = field.iter().map(|&v| v > params.field_thresh).collect();
+        let area = grid.cell_area_km2();
+        let objects = label(&grid, &mask).without_small_by(|_| area, params.min_size);
+        let o = Objects::new(&grid, objects);
+        assert_eq!(o.len(), 4);
+        let mut visit = vec![u32::MAX; grid.len_cells()];
+        let iso = isolated(&grid, &|c| field[c], &o, &params, &mut visit);
+        assert!(visit.iter().all(|&v| v == u32::MAX));
+        let by_lon: Vec<(i64, bool)> = o
+            .shapes
+            .iter()
+            .zip(&iso)
+            .map(|(s, &i)| (s.lon_lat().0.round() as i64, i))
+            .collect();
+        let mut sorted = by_lon.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            vec![(10, true), (41, false), (80, false), (83, false)]
+        );
+    }
+
+    #[test]
+    fn isolation_column_is_written() {
+        let grid = HealpixGrid::global(6).unwrap();
+        let params = Params {
+            field_thresh: 3.0,
+            min_size: 1000.0,
+            ..Params::metric()
+        };
+        let mut tracker = SphereTracker::<f32>::new(grid.clone(), 1, params, false);
+        let frame: Vec<f32> = bumps(&grid, &[(100.0, 10.0, 200_000.0, 10.0)])
+            .into_iter()
+            .map(|v| v as f32)
+            .collect();
+        tracker.push(frame.clone(), 0.0).unwrap();
+        tracker.push(frame, 3600.0).unwrap();
+        tracker.finish();
+        assert_eq!(tracker.table().isolated, vec![true, true]);
+        assert!(tracker.timings().isolation > Duration::ZERO);
     }
 }

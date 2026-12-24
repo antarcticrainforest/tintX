@@ -193,8 +193,8 @@ class TintAccessor:
         **params:
             Tuning parameters, see :mod:`tintx.config` (lengths in metres,
             ``min_size`` in km²). On HEALPix: ``field_thresh``,
-            ``min_size``, ``search_margin``, ``flow_margin``,
-            ``max_disparity``, ``max_flow_mag``.
+            ``iso_thresh``, ``iso_smooth``, ``min_size``, ``search_margin``,
+            ``flow_margin``, ``max_disparity``, ``max_flow_mag``.
 
         Returns
         -------

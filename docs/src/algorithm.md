@@ -24,7 +24,9 @@ on regular grids. Each pair of consecutive frames goes through these steps.
 
 The *isolation test* marks an object as isolated if no other object is
 connected to it by cells above `iso_thresh` and if the field, smoothed with a
-Gaussian of `iso_smooth` cells, has only one maximum in it.
+Gaussian of `iso_smooth` cells, has only one maximum in it. `iso_thresh`
+should be below `field_thresh` (TINT: 8 and 32 dBZ); an object without cells
+above `iso_thresh` is never isolated.
 
 ## Units and the `legacy` switch
 
