@@ -1,0 +1,21 @@
+# Versions the examples and tests run with in CI (pinned job, Python 3.13).
+# Renovate updates them; every update runs the examples on all grids
+# (.github/workflows/examples.yml) and is merged only if they all pass.
+cartopy==0.26.0
+cftime==1.6.6
+click==8.5.1
+dask==2026.11.0
+geopandas==1.2.1
+healpix-geo==0.4.1
+matplotlib==3.11.2
+netCDF4==1.7.5
+numpy==2.5.5
+pandas==3.1.2
+pillow==13.0.0
+pyproj==3.8.0
+rasterio==1.5.2
+scipy==1.18.1
+shapely==2.2.0
+tables==3.11.1
+tqdm==4.70.2
+xarray==2026.12.0
