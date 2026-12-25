@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Iterator
 from datetime import datetime, timedelta
-from typing import Protocol, TypedDict, cast
+from typing import TYPE_CHECKING, Protocol, TypedDict, cast
 
 import cftime
 import numpy as np
@@ -25,6 +25,9 @@ from .types import (
     StrArray,
     Timedelta64,
 )
+
+if TYPE_CHECKING:
+    from .output import DatasetMeta, GridArrays, JsonValue, PartMeta
 
 
 class OpenArgs(TypedDict, total=False):
@@ -73,7 +76,7 @@ def get_storer(store: pd.HDFStore, key: str) -> Storer:
 
 
 class MetaData:
-    """Class that writes meta data to an HDF5 file."""
+    """The grid, times and attributes of a tracked variable."""
 
     time_units: str = "seconds since 1970-01-01T00:00:00"
 
@@ -130,34 +133,67 @@ class MetaData:
             return pd.Series(self.dataset[var_name].values)
         return pd.DataFrame(self.dataset[var_name].values)
 
-    def save(self, buffer: pd.HDFStore) -> None:
-        """Save attrs to a hdf5 store object."""
-        self.coords.to_hdf(buffer, key="dims")
-        self.to_dataframe(self._x_coord).to_hdf(buffer, key="x_coord")
-        self.to_dataframe(self._y_coord).to_hdf(buffer, key="y_coord")
-        x_attrs = self.dataset[self._x_coord].attrs
-        y_attrs = self.dataset[self._y_coord].attrs
-        x_attrs["short_name"] = self._x_coord
-        y_attrs["short_name"] = self._y_coord
-        y_attrs["dims"] = self.dataset[self._y_coord].dims
-        x_attrs["dims"] = self.dataset[self._x_coord].dims
-        get_storer(buffer, "x_coord").attrs.attrs = x_attrs
-        get_storer(buffer, "y_coord").attrs.attrs = y_attrs
-        get_storer(buffer, "x_coord").attrs.attrs = x_attrs
-        get_storer(buffer, "y_coord").attrs.attrs = y_attrs
-        dim_attrs = {v: self.dataset[v].attrs for v in self.dims}
-        dim_attrs[self._time].setdefault("calendar", self.calendar)
-        dim_attrs[self._time]["units"] = self.time_units
-        var_attrs = self.dataset[self.variable].attrs
-        var_attrs["time_coord"] = self._time
-        var_attrs["short_name"] = self.variable
-        get_storer(buffer, "dims").attrs.dim_attrs = dim_attrs
-        get_storer(buffer, "dims").attrs.var_attrs = var_attrs
-        get_storer(buffer, "dims").attrs.dims = self.dims
+    def json_attrs(self) -> dict[str, dict[str, JsonValue]]:
+        """Attributes of the variable and its coordinates, as JSON values."""
+        from .output import attrs_to_json
+
+        names = [self.variable, *self.dims, self._x_coord, self._y_coord]
+        return {
+            name: attrs_to_json(self.dataset[name].attrs)
+            for name in dict.fromkeys(names)
+            if name in self.dataset.variables
+        }
+
+    def grid(self) -> GridArrays:
+        """The coordinates of the grid (all but time): name to (dims, values)."""
+        names = [d for d in self.dims if d != self._time]
+        out: GridArrays = {}
+        for name in dict.fromkeys([*names, self._x_coord, self._y_coord]):
+            if name in self.dataset.variables:
+                var = self.dataset[name]
+                out[name] = (tuple(map(str, var.dims)), np.asarray(var.values))
+        return out
+
+    @staticmethod
+    def dataset_from_grid(
+        meta: DatasetMeta, parts: list[PartMeta], grid: GridArrays
+    ) -> xr.Dataset:
+        """An empty dataset (zeros) on the grid of saved tracks."""
+        time_coord = meta["time_coord"]
+        var_name = meta["var_name"]
+        attrs = meta["attrs"]
+        times = sorted({t for p in parts for t in p["times"]})
+        sizes = dict(parts[0]["sizes"]) if parts else {}
+        sizes[time_coord] = len(times)
+        coords: dict[Hashable, xr.DataArray] = {
+            name: xr.DataArray(values, dims=dims, attrs=attrs.get(name, {}))
+            for name, (dims, values) in grid.items()
+        }
+        time_attrs = {
+            k: v
+            for k, v in attrs.get(time_coord, {}).items()
+            if k not in ("units", "calendar")
+        }
+        coords[time_coord] = xr.DataArray(
+            cftime.num2date(
+                np.asarray(times, dtype=float), MetaData.time_units, meta["calendar"]
+            ),
+            dims=(time_coord,),
+            attrs=time_attrs,
+        )
+        var_attrs = dict(attrs.get(var_name, {}))
+        var_attrs["history"] = f"{datetime.now().isoformat()}: Created empty dataset"
+        dims = tuple(meta["dims"])
+        data = xr.DataArray(
+            dask_array.zeros([sizes[d] for d in dims]),
+            dims=dims,
+            attrs=var_attrs,
+        ).chunk({time_coord: 1})
+        return xr.Dataset({var_name: data}, coords=coords)
 
     @staticmethod
     def dataset_from_coords(buffer: pd.HDFStore) -> xr.Dataset:
-        """Create a xarray Dataset from metadata save in a pytable."""
+        """Create a xarray Dataset from the metadata of an old HDF5 file."""
         dims_df = buffer.get("dims")
         storer_obj = get_storer(buffer, "dims")
         x_coords_attrs = get_storer(buffer, "x_coord").attrs.attrs.copy()

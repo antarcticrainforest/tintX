@@ -155,7 +155,7 @@ def test_run_directory_units(tmp_path: Path) -> None:
     from tintx.cli import tintx
 
     ds.to_netcdf(tmp_path / "blobs.nc")
-    out = tmp_path / "tracks.h5"
+    out = tmp_path / "tracks.parquet"
     with pytest.raises(SystemExit) as exit_code:
         tintx(
             [

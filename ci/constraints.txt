@@ -5,6 +5,8 @@ cartopy==0.26.0
 cftime==1.6.6
 click==8.5.1
 dask==2026.11.0
+duckdb==2.0.1
+fsspec==2026.9.0
 geopandas==1.2.1
 healpix-geo==0.4.1
 matplotlib==3.11.2
@@ -12,8 +14,11 @@ netCDF4==1.7.5
 numpy==2.5.5
 pandas==3.1.2
 pillow==13.0.0
+polars==2.2.0
+pyarrow==27.0.0
 pyproj==3.8.0
 rasterio==1.5.2
+s3fs==2026.9.0
 scipy==1.18.1
 shapely==2.2.0
 tables==3.11.1

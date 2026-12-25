@@ -7,6 +7,11 @@ printed output of that block: it is compared with what the code prints
 ``<!-- figure: name.png -->`` after a block saves the current matplotlib
 figure as ``docs/src/assets/examples/name.png`` (with ``--figures``).
 
+A line ``<!-- s3 -->`` right before a block marks code that needs an S3
+server: its endpoint and keys come from ``AWS_ENDPOINT_URL``,
+``AWS_ACCESS_KEY_ID`` and ``AWS_SECRET_ACCESS_KEY``. Without them these blocks
+are skipped with a note, except in the CI (``CI`` set), where that fails.
+
 Usage::
 
     python docs/run_examples.py                    # check all pages
@@ -29,12 +34,21 @@ ROOT = Path(__file__).resolve().parents[1]
 PAGES = [
     *sorted((ROOT / "docs" / "src" / "examples").glob("*.md")),
     ROOT / "docs" / "src" / "tuning.md",
+    ROOT / "docs" / "src" / "output.md",
     ROOT / "docs" / "src" / "index.md",
 ]
+S3_ENV = ("AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")
 FIGURES = ROOT / "docs" / "src" / "assets" / "examples"
 
 FENCE = re.compile(r"^```(\w+)[^\n]*\n(.*?)^```\s*$", re.S | re.M)
 FIGURE = re.compile(r"\A\s*<!-- figure: ([\w.-]+) -->")
+S3_TAG = "<!-- s3 -->"
+S3_MARK = re.compile(re.escape(S3_TAG) + r"\s*\Z")
+
+
+def s3_configured() -> bool:
+    """Return ``True`` if the S3 server of the examples is configured."""
+    return all(os.environ.get(name) for name in S3_ENV)
 
 
 class Mismatch(AssertionError):
@@ -46,8 +60,10 @@ def _normalise(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.splitlines()).strip("\n")
 
 
-def run_page(page: Path, update: bool = False, figures: bool = False) -> int:
-    """Run the blocks of one page; return the number of code blocks."""
+def run_page(
+    page: Path, update: bool = False, figures: bool = False
+) -> tuple[int, int]:
+    """Run the blocks of one page; return the numbers of blocks run and skipped."""
     import matplotlib
 
     matplotlib.use("agg")
@@ -58,11 +74,19 @@ def run_page(page: Path, update: bool = False, figures: bool = False) -> int:
     namespace: dict[str, object] = {"__name__": f"example_{page.stem}"}
     replacements: list[tuple[int, int, str]] = []
     count = 0
+    skipped = 0
+    s3 = s3_configured()
+    if not s3 and os.environ.get("CI") and S3_TAG in text:
+        raise RuntimeError(f"{page.name} needs S3: set {', '.join(S3_ENV)}")
     cwd = Path.cwd()
     os.chdir(ROOT)
     try:
         for i, block in enumerate(blocks):
             if block.group(1) != "python":
+                continue
+            before = text[max(0, block.start() - 40) : block.start()]
+            if S3_MARK.search(before) and not s3:
+                skipped += 1
                 continue
             count += 1
             out = io.StringIO()
@@ -103,7 +127,7 @@ def run_page(page: Path, update: bool = False, figures: bool = False) -> int:
         for start, end, new in reversed(replacements):
             text = text[:start] + new + text[end:]
         page.write_text(text)
-    return count
+    return count, skipped
 
 
 def main() -> None:
@@ -116,8 +140,11 @@ def main() -> None:
     failed = 0
     for page in args.pages:
         try:
-            n = run_page(page.resolve(), args.update, args.figures)
-            print(f"ok   {page.name}: {n} blocks")
+            n, skipped = run_page(page.resolve(), args.update, args.figures)
+            note = ""
+            if skipped:
+                note = f", {skipped} S3 blocks skipped (set {', '.join(S3_ENV)})"
+            print(f"ok   {page.name}: {n} blocks{note}")
         except Exception as error:
             failed += 1
             print(f"FAIL {page.name}: {error}")

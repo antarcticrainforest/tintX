@@ -233,7 +233,9 @@ class TintAccessor:
         pandas.DataFrame
             Regular grids: the same table as :attr:`tintx.RunDirectory.tracks`
             (index ``scan``, ``uid``). HEALPix: see
-            :meth:`tintx.core.HealpixTracker.finish`.
+            :meth:`tintx.core.HealpixTracker.finish`. The parameters used are
+            in ``tracks.attrs["tintx_parameters"]``; save the tracks with
+            :func:`tintx.write_tracks`.
 
         Examples
         --------
@@ -291,7 +293,9 @@ class TintAccessor:
                 periodic=periodic,
                 **tuning,
             )
-            return run.tracks
+            tracks = run.tracks
+            tracks.attrs["tintx_parameters"] = dict(run.get_parameters())
+            return tracks
         if legacy:
             raise ValueError("legacy=True is only for regular grids")
         if periodic:
@@ -317,7 +321,9 @@ class TintAccessor:
         for block in prefetch(time_blocks(da, time, read_steps)):
             for frame in block:
                 tracker.push(frame, next(times))
-        return tracker.finish()
+        tracks = tracker.finish()
+        tracks.attrs["tintx_parameters"] = dict(tracker.params)
+        return tracks
 
 
 # the registration functions of xarray have no annotations

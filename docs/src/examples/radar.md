@@ -120,8 +120,9 @@ ax.set_title("CPOL tracks with at least 6 points")
 
 `run.animate()` draws the field and the objects for every scan (an
 animation like the one on the [home page](../index.md)); `run.save_tracks()`
-writes tracks and data to HDF5 and `RunDirectory.from_dataframe()` reads
-them back.
+writes the tracks and their metadata as GeoParquet and
+`RunDirectory.from_dataframe()` reads them back (see
+[Output and reading tracks](../output.md)).
 
 ## Next
 

@@ -89,6 +89,10 @@ The steps are those of TINT, adapted to the sphere:
 With `tintx.core.HealpixTracker(..., keep_cells=True)` the cells of every
 object are listed in a `cells` column.
 
+Save the tracks with `tintx.write_tracks(tracks, "tracks.parquet", data=ds)`
+(GeoParquet, also on S3) and read them with `tintx.open_tracks`, see
+[Output and reading tracks](output.md).
+
 ## Not yet available on HEALPix
 
 - Outlines (`geometry`); use `keep_cells=True` instead.

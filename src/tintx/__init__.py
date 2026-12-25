@@ -12,9 +12,19 @@ from tintx import config
 
 from . import accessor  # noqa: F401  (registers ds.tint and da.tint)
 from .core import HealpixTracker, RegularTracker
+from .output import open_dataset, open_tracks, read_metadata, write_tracks
 from .reader import RunDirectory
 
-__all__ = ["HealpixTracker", "RegularTracker", "RunDirectory", "config"]
+__all__ = [
+    "HealpixTracker",
+    "RegularTracker",
+    "RunDirectory",
+    "config",
+    "open_dataset",
+    "open_tracks",
+    "read_metadata",
+    "write_tracks",
+]
 
 from importlib.metadata import version as _version
 

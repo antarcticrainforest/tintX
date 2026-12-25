@@ -19,6 +19,7 @@ nav = [
     { "Merging and splitting" = "examples/merge-split.md" },
   ] },
   { "Choosing the parameters" = "tuning.md" },
+  { "Output and reading tracks" = "output.md" },
   { "Tracking on HEALPix" = "healpix.md" },
   { "The algorithm" = "algorithm.md" },
   { "Performance" = "performance.md" },
@@ -26,6 +27,7 @@ nav = [
   { "API reference" = [
     { "RunDirectory" = "reference/rundirectory.md" },
     { "ds.tint accessor" = "reference/accessor.md" },
+    { "Output (tintx.output)" = "reference/output.md" },
     { "Trackers (tintx.core)" = "reference/core.md" },
     { "Parameters (tintx.config)" = "reference/config.md" },
     { "Units (tintx.units)" = "reference/units.md" },

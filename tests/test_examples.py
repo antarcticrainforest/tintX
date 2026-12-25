@@ -29,4 +29,22 @@ def test_mismatch_is_reported(tmp_path: Path) -> None:
         run_examples.run_page(page)
     run_examples.run_page(page, update=True)
     assert "```text\n2\n```" in page.read_text()
-    assert run_examples.run_page(page) == 1
+    assert run_examples.run_page(page) == (1, 0)
+
+
+def test_s3_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    page = tmp_path / "page.md"
+    page.write_text(
+        "```python\nprint(1)\n```\n\n<!-- s3 -->\n```python\nprint(2)\n```\n"
+        "\n```text\n2\n```\n"
+    )
+    for name in run_examples.S3_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    assert run_examples.run_page(page) == (1, 1)
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(RuntimeError, match="needs S3"):
+        run_examples.run_page(page)
+    for name in run_examples.S3_ENV:
+        monkeypatch.setenv(name, "x")
+    assert run_examples.run_page(page) == (2, 0)

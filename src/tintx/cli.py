@@ -74,11 +74,7 @@ def _get_file_names(input_paths: tuple[Path, ...]) -> Iterator[Path]:
 
 
 @tintx.command()
-@click.argument(
-    "input_file",
-    nargs=1,
-    type=click.Path(resolve_path=True, path_type=Path, exists=True, dir_okay=False),
-)
+@click.argument("input_file", nargs=1, type=click.STRING)
 @click.option(
     "-o",
     "--output",
@@ -141,7 +137,7 @@ def _get_file_names(input_paths: tuple[Path, ...]) -> Iterator[Path]:
     help="Line width to be plotted.",
 )
 def plot(
-    input_file: Path,
+    input_file: str,
     output: Path | None = None,
     cmap: str = "Blues",
     animate: bool = False,
@@ -150,8 +146,9 @@ def plot(
     """Plot/Animate existing tracking data.
 
     Arguments:
-    input_files:
-        Filename of the HDF5 file contaning the tracking data.
+    input_file:
+        The track dataset (a tracks.parquet directory or URL such as
+        s3://bucket/tracks.parquet) or an HDF5 file of older tintX versions.
 
     """
     run_dir = RunDirectory.from_dataframe(input_file)
@@ -227,12 +224,12 @@ def plot(
 @click.option(
     "-o",
     "--output",
-    type=click.Path(resolve_path=True, path_type=Path),
+    type=click.STRING,
     default=None,
     help=(
-        "Output file where the tracking results pandas DataFrame is saved "
-        "to. If `None` given (default) the output filename will be set from "
-        "the input meta data and the variable name."
+        "GeoParquet dataset (a directory, or a URL such as "
+        "s3://bucket/tracks.parquet) where the tracks are saved. "
+        "Default: a name from the variable and the period."
     ),
 )
 @click.option(
@@ -348,7 +345,7 @@ def track(
     x_coord: str = "lon",
     y_coord: str = "lat",
     time_coord: str = "time",
-    output: Path | None = None,
+    output: str | None = None,
     legacy: bool = False,
     merge_split: float | None = None,
     periodic: str = "auto",
@@ -389,8 +386,8 @@ def track(
     time_suffix = (
         f"{run_d.start.strftime('%Y%m%dT%H%M')}-{run_d.end.strftime('%Y%m%dT%H%M')}"
     )
-    outf = Path(".").absolute() / f"tintx_tracks_{variable}_{time_suffix}.hdf5"
-    output = output or outf
+    outf = Path(".").absolute() / f"tintx_tracks_{variable}_{time_suffix}.parquet"
+    output = output or str(outf)
     num_tracks = run_d.get_tracks(
         legacy=legacy,
         merge_split=merge_split or False,
@@ -398,5 +395,4 @@ def track(
         **given,
     )
     click.echo(f"Found and tracked {num_tracks} objects.")
-    output.parent.mkdir(exist_ok=True, parents=True)
     run_d.save_tracks(output)

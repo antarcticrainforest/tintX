@@ -6,13 +6,15 @@ from __future__ import annotations
 
 import hashlib
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime
+from importlib.metadata import version
 from pathlib import Path
 from typing import ClassVar, Protocol, cast
 
 import geopandas as gpd
 import matplotlib as mpl
+import numpy as np
 import pandas as pd
 import pyproj
 import shapely
@@ -20,7 +22,6 @@ import xarray as xr
 from cartopy.crs import AzimuthalEquidistant, Projection
 from cartopy.mpl.geoaxes import GeoAxesSubplot
 from matplotlib.animation import FuncAnimation
-from shapely import wkt
 from tqdm.auto import tqdm
 
 from .config import set as set_config
@@ -30,7 +31,20 @@ from .helpers import (
     TrackMeta,
     convert_to_cftime,
     get_grids,
-    get_storer,
+)
+from .output import (
+    FORMAT_VERSION,
+    ROW_GROUP_SIZE,
+    DatasetMeta,
+    Filters,
+    PartMeta,
+    StorageOptions,
+    is_hdf5,
+    open_tracks,
+    read_grid,
+    read_hdf5,
+    read_metadata,
+    save,
 )
 from .tracks import Cell_tracks
 from .types import FloatArray, GridType, Outline, TrackingParams
@@ -55,6 +69,27 @@ METRIC_DEFAULTS = {
 }
 """Defaults of the original TINT where tintX had values tuned to the legacy
 units (the margins are at least these, see :class:`tintx.core.RegularTracker`)."""
+
+
+def _column_bytes(column: pd.Series[float]) -> bytes:
+    """The values of a column as bytes, for hashing."""
+    if column.dtype.name == "geometry":
+        return b"".join(
+            b"" if g is None else g
+            for g in shapely.to_wkb(np.asarray(column, dtype=object)).tolist()
+        )
+    values = np.asarray(column)
+    if values.dtype.kind in "biufcmM":
+        return np.ascontiguousarray(values).tobytes()
+    return "\x00".join(map(str, values.tolist())).encode()
+
+
+def _join_files(files: list[str | list[str]]) -> list[str]:
+    """The input files of all parts, each once."""
+    out: list[str] = []
+    for item in files:
+        out.extend([item] if isinstance(item, str) else item)
+    return [f for f in dict.fromkeys(out) if f]
 
 
 class RunDirectory(Cell_tracks):
@@ -401,7 +436,6 @@ class RunDirectory(Cell_tracks):
         periodic: bool | str | None = None,
     ) -> int:
         """Track with the Rust core and store the tracks DataFrame."""
-        import numpy as np
 
         from .config import DEFAULTS
         from .core import RegularTracker, _periodic, cell_sizes, periodic_axes, prefetch
@@ -541,13 +575,37 @@ class RunDirectory(Cell_tracks):
         else:
             return self._tracks
 
-    def save_tracks(self, output: str | Path) -> None:
-        """Save tracked data to hdf5 table.
+    def save_tracks(
+        self,
+        output: str | Path,
+        *,
+        part: str | int | None = None,
+        storage_options: StorageOptions | None = None,
+        row_group_size: int = ROW_GROUP_SIZE,
+    ) -> str:
+        """Save the tracks, parameters and metadata as GeoParquet.
+
+        The output is a directory (see :mod:`tintx.output`): local or an
+        fsspec URL such as ``s3://bucket/tracks.parquet``.
 
         Parameters
         ----------
         output: Path, str
-            Filename where the output will be saved to.
+            The dataset directory, e.g. ``tracks.parquet``.
+        part: str, int, default: None
+            Name of this writer's part. ``None`` replaces the whole dataset.
+            With a name only this part is written and the others are kept,
+            so that several jobs can write to one dataset. The uids become
+            ``<part>:<uid>`` and a ``part`` column is added; tracks are not
+            joined across parts. See :func:`tintx.write_tracks`.
+        storage_options: dict, default: None
+            Options of the file system, e.g. ``{"endpoint_url": ...}``.
+        row_group_size: int
+            Rows per Parquet row group.
+
+        Returns
+        -------
+        str: URL of the part file written.
 
         Examples
         --------
@@ -557,45 +615,91 @@ class RunDirectory(Cell_tracks):
         ...                    "radar_estimated_rain_rate",
         ...                    x_coord="longitude", y_coord="latitude")
         >>> _ = run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
-        >>> run.save_tracks(tmp_path / "tracks.h5")
-        >>> (tmp_path / "tracks.h5").is_file()
-        True
+        >>> _ = run.save_tracks(tmp_path / "tracks.parquet")
+        >>> sorted(p.name for p in (tmp_path / "tracks.parquet").glob("*.*"))
+        ['_tintx.json', 'part-0.parquet']
+
+        Two jobs that write their own part of one dataset:
+
+        >>> morning = run.data.sel(time=slice("2006-11-16T00", "2006-11-16T11"))
+        >>> evening = run.data.sel(time=slice("2006-11-16T12", "2006-11-16T23"))
+        >>> for name, data in [("am", morning), ("pm", evening)]:
+        ...     job = RunDirectory(data, "radar_estimated_rain_rate",
+        ...                        x_coord="longitude", y_coord="latitude")
+        ...     _ = job.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
+        ...     _ = job.save_tracks(tmp_path / "days.parquet", part=name)
+        >>> both = RunDirectory.from_dataframe(tmp_path / "days.parquet")
+        >>> both.tracks.reset_index().groupby("part").uid.first().tolist()
+        ['am:0', 'pm:0']
 
         See Also
         --------
         :class:`from_dataframe`
 
         """
-        output = Path(output).expanduser().absolute()
-        metadata = self._metadata.copy()
-        metadata["files"] = self._files
-        with pd.HDFStore(output, "w") as hdf5:
-            with warnings.catch_warnings():
-                warnings.simplefilter(
-                    action="ignore", category=pd.errors.PerformanceWarning
-                )
-                tracks = self._tracks.copy()
-                # only save track geometries and crs as wkt strings if geometry-column
-                # is available for backwards compatibility reasons
-                if "geometry" in tracks.columns:
-                    tracks["geometry"] = self.tracks.geometry.map(str)
-                    metadata["crs"] = self.crs
-                hdf5.put("tintx_tracks", tracks, track_times=False)
-                self._metadata_reader.save(hdf5)
-            table = get_storer(hdf5, "tintx_tracks")
-            table.attrs.track_meta = metadata
-            table.attrs.tracking_parameters = self._parameters[self._track_hash()]
+        metadata = self._metadata_reader
+        meta: DatasetMeta = {
+            "format": "tintx-tracks",
+            "format_version": FORMAT_VERSION,
+            "tintx_version": version("tintx"),
+            "grid": "regular",
+            "var_name": self.var_name,
+            "x_coord": str(self.lons.name),
+            "y_coord": str(self.lats.name),
+            "time_coord": str(self.time.name),
+            "crs": self.crs,
+            "healpix": None,
+            "partitioned": part is not None,
+            "time_encoding": "timestamp",
+            "calendar": metadata.calendar,
+            "dims": list(metadata.dims),
+            "parameters": dict(self._parameters.get(self._track_hash(), {})),
+            "attrs": metadata.json_attrs(),
+        }
+        part_meta: PartMeta = {
+            "part": "",
+            "rows": 0,
+            "files": self._files,
+            "start": str(self.start),
+            "end": str(self.end),
+            "time_units": metadata.time_units,
+            "times": [float(t) for t in metadata.time],
+            "sizes": {
+                str(k): int(v) for k, v in self.data[self.var_name].sizes.items()
+            },
+            "grid": None,
+            "written": "",
+        }
+        return save(
+            self._tracks,
+            output,
+            meta,
+            part_meta,
+            metadata.grid(),
+            part=part,
+            storage_options=storage_options,
+            row_group_size=row_group_size,
+        )
 
     @classmethod
     def from_dataframe(
-        cls, track_file: str | Path, dataset: xr.Dataset | None = None
+        cls,
+        track_file: str | Path,
+        dataset: xr.Dataset | None = None,
+        *,
+        columns: Sequence[str] | None = None,
+        filters: Filters | None = None,
+        bbox: tuple[float, float, float, float] | None = None,
+        storage_options: StorageOptions | None = None,
     ) -> RunDirectory:
         """Create an instance of the :class:`RunDirectory` class from tintx tracks.
 
         Parameters
         ----------
         track_file: str, pathlib.Path
-            Path to the hdf5 file containing the tint tracks
+            The track dataset written by :meth:`save_tracks` (a directory,
+            local or a URL like ``s3://bucket/tracks.parquet``) or an HDF5
+            file of older tintX versions (needs ``tintx[hdf5]``).
         dataset: xr.Dataset, default: None
             xarray Dataset holding the data of the tracked field.
             if None (default) the dataset will be re opened from the files.
@@ -604,33 +708,93 @@ class RunDirectory(Cell_tracks):
 
             If the dataset can't be opened an empty data set is created
             instead.
+        columns: list[str], default: None
+            Columns to read (``scan`` and ``uid`` are always read).
+        filters: default: None
+            Rows to read, see :func:`tintx.open_tracks`. Only the row groups
+            needed are read.
+        bbox: tuple, default: None
+            ``(xmin, ymin, xmax, ymax)``: only tracks whose outline touches
+            the box.
+        storage_options: dict, default: None
+            Options of the file system, e.g. ``{"endpoint_url": ...}``.
 
         Examples
         --------
         Save tracks and load them again, with the data:
 
-        >>> import xarray as xr
+        >>> import pandas as pd, xarray as xr
         >>> from tintx import RunDirectory
         >>> dset = xr.open_dataset(data_dir / "CPOL_radar.nc")
         >>> run = RunDirectory(dset, "radar_estimated_rain_rate",
         ...                    x_coord="longitude", y_coord="latitude")
         >>> _ = run.get_tracks(field_thresh=1, min_size=20, leave_bar=False)
-        >>> run.save_tracks(tmp_path / "tracks.h5")
-        >>> loaded = RunDirectory.from_dataframe(tmp_path / "tracks.h5", dset)
+        >>> _ = run.save_tracks(tmp_path / "tracks.parquet")
+        >>> loaded = RunDirectory.from_dataframe(tmp_path / "tracks.parquet", dset)
         >>> len(loaded.tracks), loaded.get_parameters()["MIN_SIZE"]
         (769, 20.0)
+
+        Only the afternoon, read from the row groups that hold it:
+
+        >>> noon = pd.Timestamp("2006-11-16T12:00")
+        >>> late = RunDirectory.from_dataframe(tmp_path / "tracks.parquet", dset,
+        ...                                    filters=[("time", ">=", noon)])
+        >>> len(late.tracks), str(late.tracks.time.min())
+        (419, '2006-11-16 12:00:00')
 
         See Also
         --------
         :class:`save_tracks`
 
         """
-        track_file = Path(track_file).expanduser().absolute()
-        with pd.HDFStore(track_file) as hdf5:
-            # save_tracks writes a DataFrame
-            tracks = cast(pd.DataFrame, pd.read_hdf(hdf5, "tintx_tracks"))
-            metadata = get_storer(hdf5, "tintx_tracks").attrs.track_meta.copy()
-            coord_dataset = MetaData.dataset_from_coords(hdf5)
+        parameters: dict[str, float | str] = {}
+        metadata: TrackMeta
+        coord_dataset: Callable[[], xr.Dataset]
+        if is_hdf5(track_file):
+            if filters is not None or bbox is not None:
+                raise ValueError(
+                    "filters need GeoParquet: convert the HDF5 file with "
+                    "RunDirectory.from_dataframe(old).save_tracks(new)"
+                )
+            tracks, metadata, parameters, coord_dataset = read_hdf5(track_file)
+            if columns is not None:
+                tracks = tracks[[c for c in columns if c in tracks.columns]]
+        else:
+            meta, parts = read_metadata(track_file, storage_options=storage_options)
+            if meta["grid"] == "healpix":
+                raise ValueError(
+                    "HEALPix tracks have no RunDirectory: use tintx.open_tracks"
+                )
+            read = None if columns is None else ["scan", "uid", *columns]
+            flat = open_tracks(
+                track_file,
+                columns=None if read is None else list(dict.fromkeys(read)),
+                filters=filters,
+                bbox=bbox,
+                storage_options=storage_options,
+            )
+            tracks = pd.DataFrame(flat).set_index(["scan", "uid"])
+            all_files = _join_files([p["files"] for p in parts])
+            metadata = {
+                "x_coord": meta["x_coord"],
+                "y_coord": meta["y_coord"],
+                "time_coord": meta["time_coord"],
+                "var_name": meta["var_name"],
+                "start": min((p["start"] for p in parts), default=""),
+                "end": max((p["end"] for p in parts), default=""),
+                "files": all_files[0] if len(all_files) == 1 else all_files,
+                "crs": meta["crs"] or "epsg:4326",
+            }
+            parameters = meta["parameters"]
+
+            def coord_dataset() -> xr.Dataset:
+                grid = parts[0]["grid"]
+                arrays = (
+                    {}
+                    if grid is None
+                    else read_grid(track_file, grid, storage_options=storage_options)
+                )
+                return MetaData.dataset_from_grid(meta, parts, arrays)
 
         files = metadata.pop("files", "")
         var_name = metadata.pop("var_name", "")
@@ -654,18 +818,12 @@ class RunDirectory(Cell_tracks):
                 f"the reason for the failure was:\n{error}",
                 stacklevel=2,
             )
-            cls_instance = cls(coord_dataset, var_name, **open_args)
-        # the saved attrs.tracking_parameters are not restored (as before: the
-        # old code wrote them into a copy, the _metadata property)
-        # apply geometry conversion only if geometry-column is available
-        # for backwards compatibility reasons
-        if "geometry" in tracks.columns:
-            tracks["geometry"] = pd.Series(
-                [wkt.loads(g) for g in tracks["geometry"]], index=tracks.index
-            )
-            # add crs as wkt
+            cls_instance = cls(coord_dataset(), var_name, **open_args)
+        if "crs" in metadata:
             cls_instance.crs = metadata["crs"]
         cls_instance.reset_tracks(tracks)
+        if parameters:
+            cls_instance._parameters[cls_instance._track_hash()] = parameters
         return cls_instance
 
     def get_parameters(
@@ -711,8 +869,17 @@ class RunDirectory(Cell_tracks):
     def _track_hash(self, tracks: pd.DataFrame | None = None) -> str:
         if tracks is None:
             tracks = self._tracks
-        df_hash = hashlib.sha512(tracks.to_string().encode("utf-8"))
-        return df_hash.hexdigest()
+        # column by column: DataFrame.to_string takes minutes for 10^5 rows
+        digest = hashlib.sha512()
+        frame = pd.DataFrame(tracks)
+        index = frame.index.to_frame(index=False) if len(frame.columns) else None
+        for part in (index, frame.reset_index(drop=True)):
+            if part is None:
+                continue
+            for name in part.columns:
+                digest.update(str(name).encode())
+                digest.update(_column_bytes(part[name]))
+        return digest.hexdigest()
 
     @property
     def _metadata(self) -> TrackMeta:

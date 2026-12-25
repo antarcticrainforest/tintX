@@ -33,20 +33,25 @@ dependencies = [
     "click",
     "cftime",
     "dask",
-    "geopandas",
+    "fsspec",
+    "geopandas>=1",
     "matplotlib",
     "netCDF4",
     "numpy>=1.26",
     "pandas",
+    "pyarrow>=15",
     "scipy",
     "shapely>=2",
-    "tables",
     "tqdm",
     "xarray",
 ]
 
 [project.optional-dependencies]
 dev = ["maturin>=1.9", "pre-commit", "tox"]
+# read the HDF5 track files of tintX before version 2
+hdf5 = ["tables"]
+# read and write tracks on S3 (s3://...)
+s3 = ["s3fs"]
 tests = [
     "healpix-geo",
     "pytest",
@@ -56,12 +61,15 @@ tests = [
     "pytest-xdist",
     "rasterio",
     "ruff",
+    "s3fs",
+    "tables",
 ]
 # type checking only (tox -e types); the stub packages need Python >= 3.12
 types = [
     "healpix-geo",
     "mypy",
     "pandas-stubs",
+    "pyarrow-stubs",
     "rasterio",
     "scipy-stubs",
     "types-geopandas",
@@ -69,6 +77,8 @@ types = [
     "types-shapely",
     "types-tqdm",
 ]
+# the query examples of the docs (docs/src/output.md, tox -e examples)
+examples = ["duckdb", "polars"]
 docs = [
     "healpix-geo",
     "mkdocstrings-python",

@@ -105,10 +105,11 @@ def test_periodic_errors() -> None:
 
 @pytest.mark.parametrize(("option", "tracks"), [("auto", 1), ("none", 2)])
 def test_cli_periodic(tmp_path: Path, option: str, tracks: int) -> None:
+    from tintx import open_tracks
     from tintx.cli import tintx
 
     global_blob().to_netcdf(tmp_path / "blob.nc")
-    out = tmp_path / f"tracks-{option}.h5"
+    out = tmp_path / f"tracks-{option}.parquet"
     params = ["--field-thresh=1", "--min-size=1000", "--search-margin=600000"]
     with pytest.raises(SystemExit) as exit_code:
         tintx(
@@ -124,7 +125,7 @@ def test_cli_periodic(tmp_path: Path, option: str, tracks: int) -> None:
             ]
         )
     assert exit_code.value.code == 0
-    table = pd.read_hdf(out, "tintx_tracks")
-    assert table.index.get_level_values("uid").nunique() >= tracks
+    table = open_tracks(out)
+    assert table.uid.nunique() >= tracks
     if option == "auto":
-        assert table.index.get_level_values("uid").nunique() == 1
+        assert table.uid.nunique() == 1

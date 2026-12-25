@@ -68,7 +68,7 @@ animation and saving.
     ```python
     from tintx import RunDirectory
 
-    run = RunDirectory.from_dataframe("tracks.h5")
+    run = RunDirectory.from_dataframe("tracks.parquet")
     ```
 
 Track, look at the tracks and plot them:
@@ -79,11 +79,16 @@ run.tracks                     # pandas/geopandas DataFrame, index (scan, uid)
 run.get_parameters()           # the parameters used, incl. LEGACY
 ax = run.plot_trajectories(thresh=2, plot_style={"ms": 25, "lw": 1})
 anim = run.animate(vmax=3, fps=2, plot_style={"res": "10m", "lw": 1})
-run.save_tracks("tracks.h5")   # tracks, parameters and metadata
+run.save_tracks("tracks.parquet")  # GeoParquet: tracks, parameters, metadata
 ```
 
 `get_tracks(flush=False)` appends to the tracks of an earlier call: scans and
 uids continue after the existing ones.
+
+`save_tracks` writes a GeoParquet directory, locally or to S3
+(`s3://bucket/tracks.parquet`). `tintx.open_tracks("tracks.parquet",
+filters=[...])` reads only the rows you need; DuckDB and Polars read it too.
+See [Output and reading tracks](output.md).
 
 ### Columns of the tracks
 
@@ -134,12 +139,13 @@ run.get_tracks(legacy=True, field_thresh=0.5, min_size=4)
 ## Command line
 
 ```console
-tintx track radar_estimated_rain_rate CPOL_*.nc -o tracks.h5 \
+tintx track radar_estimated_rain_rate CPOL_*.nc -o tracks.parquet \
     --x-coord longitude --y-coord latitude --field-thresh 0.5 --min-size 20
-tintx plot tracks.h5 -o tracks.mp4 --animate
+tintx plot tracks.parquet -o tracks.mp4 --animate
 ```
 
 Lengths are in metres and `--min-size` in km²; `--legacy` gives the old
-results, `--merge-split 0.25` links merges and splits.
+results, `--merge-split 0.25` links merges and splits. `tintx plot` also
+reads the HDF5 files of older tintX versions (with `pip install 'tintx[hdf5]'`).
 
 `tintx --help` lists all options.

@@ -9,8 +9,10 @@ skip_missing_interpreters = true
 description = "tests and doc tests with coverage on {base_python}"
 # editable: the doc tests of src/tintx import the package from there
 package = "editable"
-extras = ["tests"]
-pass_env = ["CARGO_*", "RUSTUP_*", "CI", "GITHUB_*", "HOME", "XDG_*"]
+# examples: duckdb and polars for the example pages that tests/test_examples.py runs
+extras = ["examples", "tests"]
+# AWS_*: the S3 server of the S3 tests and examples (skipped without it)
+pass_env = ["AWS_*", "CARGO_*", "RUSTUP_*", "CI", "GITHUB_*", "HOME", "TINTX_*", "XDG_*"]
 set_env = { MPLBACKEND = "agg" }
 commands = [
   [
@@ -52,13 +54,13 @@ commands = [["python", "-m", "zensical", "build", "--clean"]]
 [env.examples]
 description = "run the example pages and check their output (pages as arguments, default all)"
 package = "wheel"
-extras = ["tests"]
+extras = ["examples", "tests"]
 commands = [["python", "docs/run_examples.py", { replace = "posargs", extend = true }]]
 
 [env.examples-pinned]
 description = "the examples with the versions of ci/constraints.txt"
 package = "wheel"
-extras = ["tests"]
+extras = ["examples", "tests"]
 commands = [["python", "docs/run_examples.py", { replace = "posargs", extend = true }]]
 set_env = { MPLBACKEND = "agg", PIP_CONSTRAINT = "{tox_root}/ci/constraints.txt" }
 

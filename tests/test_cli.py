@@ -21,7 +21,7 @@ def test_tracking_and_plotting(real_data_files: Path) -> None:
     from tintx.cli import tintx
 
     with TemporaryDirectory() as td:
-        save_file = Path(td) / "test.h5"
+        save_file = Path(td) / "test.parquet"
         tintx(
             [
                 "track",
@@ -37,7 +37,7 @@ def test_tracking_and_plotting(real_data_files: Path) -> None:
             ],
             standalone_mode=False,
         )
-        assert save_file.is_file()
+        assert (save_file / "_tintx.json").is_file()
         from tintx import RunDirectory
 
         tracks = RunDirectory.from_dataframe(save_file).tracks
@@ -73,3 +73,16 @@ def test_get_files(netcdf_files_with_blob: Path) -> None:
     files2 = tuple(_get_file_names((netcdf_files_with_blob.parent,)))
     files3 = tuple(_get_file_names(wild_card))
     assert files1 == files2 == files3
+
+
+def test_plot_old_hdf5(tmp_path: Path) -> None:
+    """tintx plot reads the HDF5 files of older tintX versions."""
+
+    from tintx.cli import tintx
+
+    old = Path(__file__).parent / "data" / "cpol-tracks-hdf5.h5"
+    with pytest.warns(UserWarning, match="Could not access"):
+        tintx(
+            ["plot", str(old), "-o", str(tmp_path / "old.png")], standalone_mode=False
+        )
+    assert (tmp_path / "old.png").is_file()
