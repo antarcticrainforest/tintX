@@ -1,11 +1,11 @@
 name: Examples
 run-name: Examples (${{ github.event_name }})
 
-# Runs the code of every example page (docs/src/examples, docs/src/tuning.md)
-# and checks that it prints what the page shows: tox -e examples, with the
-# newest releases of all dependencies. The weekly run catches new releases
-# between pushes. `tox -e examples-pinned` runs the same with the versions of
-# ci/constraints.txt (local only).
+# Runs the code of every example page (docs/src/examples, docs/src/tuning.md,
+# docs/src/output.md) and checks that it prints what the page shows:
+# tox -e examples, with the newest releases of all dependencies. The weekly
+# run catches new releases between pushes. `tox -e examples-pinned` runs the
+# same with the versions of ci/constraints.txt (local only).
 
 on:
   pull_request:
@@ -25,11 +25,32 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   FORCE_COLOR: "1"
+  # throwaway keys of the S3 server that runs in the jobs (not secrets)
+  AWS_ACCESS_KEY_ID: tintx-ci
+  AWS_SECRET_ACCESS_KEY: tintx-ci-secret
 
 jobs:
   examples:
     name: Example pages (tox -e examples)
     runs-on: ubuntu-latest
+    # a local S3 server for the S3 examples of docs/src/output.md
+    services:
+      s3:
+        image: ghcr.io/freva-org/freva-versitygw:latest
+        env:
+          # the keys of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY above
+          ROOT_ACCESS_KEY: tintx-ci
+          ROOT_SECRET_KEY: tintx-ci-secret
+          API_S3_NO_BANNER: "1"
+        ports:
+          - 7070:7070
+        options: >-
+          --health-cmd "curl -sf http://localhost:7070/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      AWS_ENDPOINT_URL: http://localhost:7070
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
