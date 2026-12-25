@@ -76,3 +76,43 @@ def test_plot_kwargs() -> None:
     kwargs = _normalize_kwargs({"ms": 20}, kind="line2d")
     assert "markersize" in kwargs
     assert kwargs["markersize"] == 20
+
+
+def test_plot_longitudes_0_to_360() -> None:
+    """Data on 0..360 are shown whole (issue #93), also in the animation."""
+    import numpy as np
+    import pandas as pd
+
+    import tintx  # noqa: F401
+    from tintx.visualization import central_longitude
+
+    lon = np.arange(0.5, 360, 1.0)
+    lat = np.arange(-20.5, 21, 1.0)
+    lons, lats = np.meshgrid(lon, lat)
+    frames = [
+        np.where(np.hypot(lons - (200 + 3 * k), lats) < 4, 5.0, 0.0) for k in range(4)
+    ]
+    ds = xr.Dataset(
+        {"pr": (("time", "lat", "lon"), np.stack(frames).astype("float32"))},
+        coords={
+            "time": pd.date_range("2020", periods=4, freq="h"),
+            "lat": lat,
+            "lon": lon,
+        },
+    )
+    run = ds.tint.run("pr")
+    run.get_tracks(field_thresh=1, min_size=1000, search_margin=600_000)
+    ax = run.plot_trajectories(mintrace=1)
+    assert central_longitude(lon) == 180
+    # global data: the whole globe, centred on the tracks (200-209 degrees east)
+    x0, x1, _, _ = ax.get_extent()
+    assert x1 - x0 == pytest.approx(360, abs=0.5)
+    centre = ax.projection.proj4_params["pm"] % 360
+    assert 200 < centre < 210
+    line = ax.lines[0]
+    to_map = line.get_transform() - ax.transData
+    x = (to_map.transform_path(line.get_path()).vertices[:, 0] + centre) % 360
+    assert 199 < x.min() < x.max() < 211
+    anim = run.animate()
+    with TemporaryDirectory() as td:
+        anim.save(Path(td) / "a.gif", writer="pillow")

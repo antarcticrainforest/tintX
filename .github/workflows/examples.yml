@@ -1,0 +1,77 @@
+name: Examples
+run-name: Examples (${{ github.event_name }})
+
+# Runs the code of every example page (docs/src/examples, docs/src/tuning.md,
+# docs/src/output.md) and checks that it prints what the page shows:
+# tox -e examples, with the newest releases of all dependencies. The weekly
+# run catches new releases between pushes. `tox -e examples-pinned` runs the
+# same with the versions of ci/constraints.txt (local only).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: examples-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_COLOR: "1"
+  # throwaway keys of the S3 server that runs in the jobs (not secrets)
+  AWS_ACCESS_KEY_ID: tintx-ci
+  AWS_SECRET_ACCESS_KEY: tintx-ci-secret
+
+jobs:
+  examples:
+    name: Example pages (tox -e examples)
+    runs-on: ubuntu-latest
+    # a local S3 server for the S3 examples of docs/src/output.md
+    services:
+      s3:
+        image: ghcr.io/freva-org/freva-versitygw:latest
+        env:
+          # the keys of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY above
+          ROOT_ACCESS_KEY: tintx-ci
+          ROOT_SECRET_KEY: tintx-ci-secret
+          API_S3_NO_BANNER: "1"
+        ports:
+          - 7070:7070
+        options: >-
+          --health-cmd "curl -sf http://localhost:7070/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      AWS_ENDPOINT_URL: http://localhost:7070
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Cache the Natural Earth coastlines of cartopy
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cartopy
+          key: cartopy-natural-earth
+      - run: python -m pip install tox
+      - name: All example pages, with figures
+        run: tox -e examples -- --figures
+      - name: Keep the figures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: example-figures
+          path: docs/src/assets/examples
+          if-no-files-found: ignore

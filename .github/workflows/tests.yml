@@ -1,101 +1,135 @@
 name: Tests
 run-name: ${{ github.actor }} is testing the code
 
+# Every job runs one tox environment (see tox.toml): the same checks run
+# locally with `tox -e <name>`.
 
-# Set the access for individual scopes, or use permissions: write-all
 permissions:
-  pull-requests: write
-  repository-projects: write
+  contents: read
+
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_COLOR: "1"
+  # throwaway keys of the S3 server that runs in the jobs (not secrets)
+  AWS_ACCESS_KEY_ID: tintx-ci
+  AWS_SECRET_ACCESS_KEY: tintx-ci-secret
+
 jobs:
+  rust:
+    name: Rust core (tox -e rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install tox
+      - run: tox -e rust
+
   lint:
-    name: lint and style checks
+    name: Ruff (tox -e lint)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        shell: bash -l {0}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          fetch-depth: 0
-      - name: Add conda to system path
-        run: |
-         # $CONDA is an environment variable pointing to the root of the miniconda directory
-          echo $CONDA/bin >> $GITHUB_PATH
-      - name: Creating conda environment
-        run: |
-         conda create -n test -c conda-forge -y ipykernel bash_kernel ffmpeg cartopy make pandoc tox gdal hdf5
-      - name: Setup jupyter kernel
-        run: |
-          conda run -n test python3 -m ipykernel install --name tintx --display-name "tintX kernel" --env DATA_FILES ${PWD}/docs/source/_static/data --user
-          conda run -n test python3 -m bash_kernel.install
-      - name: Linting the code
-        env:
-          DATA_FILES: ./docs/source/_static/data
-        run: |
-          conda run -n test tox --parallel-no-spinner -p -e lint,docs
+          python-version: "3.13"
+      - run: python -m pip install tox
+      - run: tox -e lint
+
+  types:
+    name: Mypy strict (tox -e types)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install tox
+      - run: tox -e types
+
   tests:
-    name: tintX tests
+    name: Tests, Python ${{ matrix.python-version }} (tox -e ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        shell: bash -l {0}
     strategy:
-        max-parallel: 6
-        matrix:
-          python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"]
-        fail-fast: false
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Add conda to system path
-        run: |
-         # $CONDA is an environment variable pointing to the root of the miniconda directory
-          echo $CONDA/bin >> $GITHUB_PATH
-      - name: Creating conda environment for python ${{ matrix.python-version }}
-        run: |
-         conda create -n test -c conda-forge -y python=${{matrix.python-version}} gdal ipykernel bash_kernel ffmpeg cartopy make pandoc tox
-      - name: Setup jupyter kernel
-        run: |
-          conda run -n test python3 -m ipykernel install --name tintx --display-name "tintX kernel" --env DATA_FILES ${PWD}/docs/source/_static/data --user
-          conda run -n test python3 -m bash_kernel.install
-      - name: Test with pytest
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    # a local S3 server for the S3 tests (tests/test_output.py)
+    services:
+      s3:
+        image: ghcr.io/freva-org/freva-versitygw:latest
         env:
-          DATA_FILES: ./docs/source/_static/data
-        run: |
-          conda run -n test tox -e tests
+          # the keys of AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY above
+          ROOT_ACCESS_KEY: tintx-ci
+          ROOT_SECRET_KEY: tintx-ci-secret
+          API_S3_NO_BANNER: "1"
+        ports:
+          - 7070:7070
+        options: >-
+          --health-cmd "curl -sf http://localhost:7070/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      AWS_ENDPOINT_URL: http://localhost:7070
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: ffmpeg for the mp4 animations
+        run: sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+      - name: Cache the Natural Earth coastlines of cartopy
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/cartopy
+          key: cartopy-natural-earth
+      - run: python -m pip install tox
+      - name: Tests and doc tests
+        run: tox -e ${{ matrix.python-version }}
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v3
+        if: matrix.python-version == '3.13'
+        uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          verbose: true
-  dependabot:
-    name: Merge PR by dependabot
+          files: coverage.xml
+
+  docs:
+    name: Docs (tox -e docs)
     runs-on: ubuntu-latest
-    needs: [tests, lint]
-    # Specifically check that dependabot (or another trusted party) created this pull-request, and that it has been labelled correctly.
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && contains(github.event.pull_request.labels.*.name, 'dependencies')
     steps:
-      - name: Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v1
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
         with:
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
-      - name: Approve dependabot's PR
-        run: gh pr review --approve "$PR_URL"
-        env:
-          PR_URL: ${{github.event.pull_request.html_url}}
-          GITHUB_TOKEN: ${{secrets.TOKEN}}
-      - name: Auto-merge for dependabot's PR
-        run: gh pr merge --merge --auto "$PR_URL"
-        env:
-          PR_URL: ${{github.event.pull_request.html_url}}
-          GITHUB_TOKEN: ${{secrets.TOKEN}}
+          workspaces: rust
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install tox
+      - run: tox -e docs

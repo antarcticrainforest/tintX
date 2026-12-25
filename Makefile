@@ -11,7 +11,6 @@ install:
 
 test:
 	python3 -m pytest -vv $(PWD)/tests
-	rm -rf '='
 
 test_notebooks:
 	python3 -m pytest -vv --nbval-lax $(PWD)/docs/source
@@ -19,17 +18,19 @@ test_coverage:
 	python3 -m pytest -vv \
 		--cov=$(PWD)/src/tintx --cov-report html:coverage_report \
 		--cov-report xml --junitxml report.xml
-	rm -rf '='
 	python3 -m coverage report
 
 docs:
-	make -C docs clean
-	make -C docs html
+	python3 -m zensical build --clean
 
+serve-docs:
+	python3 -m zensical serve
 
 lint:
-	flake8 src/tintx --count --select=E9,F63,F7,F82 --show-source --statistics
-	flake8 src/tintx --ignore E203 --count --exit-zero --max-complexity=15 --max-line-length=127 --statistics
-	black --check -t py311 -l 82 src/tintx
-	isort --check --profile black -t py311 -l 82 src/tintx
+	ruff check src tests conftest.py
+	ruff format --check src tests conftest.py
 	mypy
+	cd rust && cargo fmt --check && cargo clippy --all-targets --features python -- -D warnings
+
+test-rust:
+	cd rust && cargo test --release

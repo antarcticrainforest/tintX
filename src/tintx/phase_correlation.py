@@ -1,5 +1,4 @@
-"""
-tint.phase_correlation
+"""tint.phase_correlation
 ======================
 
 Functions for performing phase correlation. Used to predict cell movement
@@ -9,45 +8,49 @@ between scans.
 
 from __future__ import annotations
 
-from typing import Optional, Union, overload
+from typing import Literal, overload
 
 import numpy as np
 from scipy import ndimage
-from typing_extensions import Literal
 
-from .types import ConfigType
+from .types import (
+    ConfigType,
+    FieldArray,
+    FloatArray,
+    IntArray,
+    LabelArray,
+    ObjExtentType,
+)
+
+Image = FieldArray | LabelArray
 
 
 def get_ambient_flow(
-    obj_extent: dict[str, np.ndarray],
-    img1: np.ndarray,
-    img2: np.ndarray,
+    obj_extent: ObjExtentType,
+    img1: LabelArray,
+    img2: LabelArray,
     params: ConfigType,
-    grid_size: Union[np.ndarray, tuple[int, int, int]],
-) -> Optional[float]:
+    grid_size: IntArray | tuple[int, int, int],
+) -> FloatArray | None:
     """Takes in object extent and two images and returns ambient flow. Margin
     is the additional region around the object used to compute the flow
-    vectors."""
+    vectors.
+    """
     margin_r = params["FLOW_MARGIN"] / grid_size[1]
     margin_c = params["FLOW_MARGIN"] / grid_size[2]
     row_lb = obj_extent["obj_center"][0] - obj_extent["obj_radius"] - margin_r
     row_ub = obj_extent["obj_center"][0] + obj_extent["obj_radius"] + margin_r
     col_lb = obj_extent["obj_center"][1] - obj_extent["obj_radius"] - margin_c
     col_ub = obj_extent["obj_center"][1] + obj_extent["obj_radius"] + margin_c
-    row_lb = int(row_lb)
-    row_ub = int(row_ub)
-    col_lb = int(col_lb)
-    col_ub = int(col_ub)
-
     dims = img1.shape
 
-    row_lb = np.max([row_lb, 0])
-    row_ub = np.min([row_ub, dims[0]])
-    col_lb = np.max([col_lb, 0])
-    col_ub = np.min([col_ub, dims[1]])
+    row_lo = int(np.max([int(row_lb), 0]))
+    row_hi = int(np.min([int(row_ub), dims[0]]))
+    col_lo = int(np.max([int(col_lb), 0]))
+    col_hi = int(np.min([int(col_ub), dims[1]]))
 
-    flow_region1 = np.copy(img1[row_lb : row_ub + 1, col_lb : col_ub + 1])
-    flow_region2 = np.copy(img2[row_lb : row_ub + 1, col_lb : col_ub + 1])
+    flow_region1 = np.copy(img1[row_lo : row_hi + 1, col_lo : col_hi + 1])
+    flow_region2 = np.copy(img2[row_lo : row_hi + 1, col_lo : col_hi + 1])
 
     flow_region1[flow_region1 != 0] = 1
     flow_region2[flow_region2 != 0] = 1
@@ -55,8 +58,8 @@ def get_ambient_flow(
 
 
 def fft_flowvectors(
-    im1: np.ndarray, im2: np.ndarray, global_shift: bool = False
-) -> Optional[float]:
+    im1: Image, im2: Image, global_shift: bool = False
+) -> FloatArray | None:
     """Estimates flow vectors in two images using cross covariance."""
     if not global_shift and (np.max(im1) == 0 or np.max(im2) == 0):
         return None
@@ -65,12 +68,12 @@ def fft_flowvectors(
     sigma = (1 / 8) * min(crosscov.shape)
     cov_smooth = ndimage.gaussian_filter(crosscov, sigma)
     dims = np.array(im1.shape)
-    pshift = np.argwhere(cov_smooth == np.max(cov_smooth))[0]
-    pshift = (pshift + 1) - np.round(dims / 2, 0)
+    peak = np.argwhere(cov_smooth == np.max(cov_smooth))[0]
+    pshift: FloatArray = (peak + 1) - np.round(dims / 2, 0)
     return pshift
 
 
-def fft_crosscov(im1: np.ndarray, im2: np.ndarray) -> np.ndarray:
+def fft_crosscov(im1: Image, im2: Image) -> FloatArray:
     """Computes cross correlation matrix using FFT method."""
     fft1_conj = np.conj(np.fft.fft2(im1))
     fft2 = np.fft.fft2(im2)
@@ -82,10 +85,11 @@ def fft_crosscov(im1: np.ndarray, im2: np.ndarray) -> np.ndarray:
     return fft_shift(crosscov)
 
 
-def fft_shift(fft_mat: np.ndarray) -> np.ndarray:
+def fft_shift(fft_mat: FloatArray) -> FloatArray:
     """Rearranges the cross correlation matrix so that 'zero' frequency or DC
     component is in the middle of the matrix. Taken from stackoverflow Que.
-    30630632."""
+    30630632.
+    """
     rd2 = int(fft_mat.shape[0] / 2)
     cd2 = int(fft_mat.shape[1] / 2)
     quad1 = fft_mat[:rd2, :cd2]
@@ -106,27 +110,28 @@ def get_global_shift(
 
 @overload
 def get_global_shift(
-    im1: np.ndarray, im2: Literal[None]
+    im1: FieldArray, im2: Literal[None]
 ) -> None: ...  # pragma: no cover
 
 
 @overload
 def get_global_shift(
-    im1: Literal[None], im2: np.ndarray
+    im1: Literal[None], im2: FieldArray
 ) -> None: ...  # pragma: no cover
 
 
 @overload
 def get_global_shift(
-    im1: np.ndarray, im2: np.ndarray
-) -> float: ...  # pragma: no cover
+    im1: FieldArray, im2: FieldArray
+) -> FloatArray: ...  # pragma: no cover
 
 
 def get_global_shift(
-    im1: Optional[np.ndarray], im2: Optional[np.ndarray]
-) -> Optional[float]:
+    im1: FieldArray | None, im2: FieldArray | None
+) -> FloatArray | None:
     """Returns standardazied global shift vector. im1 and im2 are full frames
-    of raw DBZ values."""
+    of raw DBZ values.
+    """
     if im2 is None or im1 is None:
         return None
     shift = fft_flowvectors(im1, im2, global_shift=True)
